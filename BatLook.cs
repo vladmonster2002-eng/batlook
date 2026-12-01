@@ -129,6 +129,7 @@ namespace BatLook
     class Profile
     {
         public string Id = "", Name = "", Type = "other", Protocol = "push";
+        public string Source = "";          // built-in | devices.ini | profiles.ini | bluetooth
         public ushort Vid, Pid;                              // Pid = first of Pids (for display)
         public List<ushort> Pids = new List<ushort>();      // one profile can cover several product IDs
         public int UsagePage = -1;          // HID usage page of the collection to listen to (-1 = any)
@@ -226,6 +227,20 @@ charging_mask = 02
             return r;
         }
 
+        public static void DeleteUser(string id)
+        {
+            if (!File.Exists(UserFile)) return;
+            var outL = new List<string>();
+            bool skip = false;
+            foreach (string l in File.ReadAllLines(UserFile))
+            {
+                string t = l.Trim();
+                if (t.StartsWith("[") && t.EndsWith("]")) skip = t.Substring(1, t.Length - 2).Trim().ToLowerInvariant() == id;
+                if (!skip) outL.Add(l);
+            }
+            File.WriteAllLines(UserFile, outL.ToArray());
+        }
+
         // writes/replaces one [id] section in the user's profiles.ini
         public static void SaveUser(string id, string ini)
         {
@@ -261,7 +276,7 @@ charging_mask = 02
                 if (line.StartsWith("[") && line.EndsWith("]"))
                 {
                     if (cur != null && Valid(cur, source)) result.Add(cur);
-                    cur = new Profile { Id = line.Substring(1, line.Length - 2).Trim().ToLowerInvariant() };
+                    cur = new Profile { Id = line.Substring(1, line.Length - 2).Trim().ToLowerInvariant(), Source = source };
                     continue;
                 }
                 if (cur == null) continue;
@@ -326,6 +341,7 @@ charging_mask = 02
         public DateTime LastUpdate = DateTime.MinValue;
 
         public bool HideWhenDisconnected = false;   // Bluetooth: paired-but-off devices stay hidden
+        public bool Hidden = false;                 // hidden by the user in the device list
 
         // shown on the widget only once we have ever heard from it
         public bool Seen { get { return Connected || (Percent >= 0 && !HideWhenDisconnected); } }
@@ -345,9 +361,57 @@ charging_mask = 02
             get
             {
                 var v = new List<DeviceState>();
-                lock (All) foreach (var d in All) if (d.Seen) v.Add(d);
+                foreach (var d in Ordered(false)) if (d.Seen && !d.Hidden) v.Add(d);
                 return v;
             }
+        }
+
+        // all devices in the user's order; withUnseen = also profiles whose device was never found
+        public static List<DeviceState> Ordered(bool withUnseen)
+        {
+            List<DeviceState> all;
+            lock (All) all = new List<DeviceState>(All);
+            var order = new List<string>(Settings.Get("dev_order", "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
+            var res = new List<DeviceState>();
+            foreach (var d in all) if (withUnseen || d.Seen) res.Add(d);
+            // stable sort: listed ids first in their order, the rest keep their original order
+            var idx = new Dictionary<DeviceState, int>();
+            for (int i = 0; i < res.Count; i++)
+            {
+                int o = order.IndexOf(res[i].P.Id);
+                idx[res[i]] = o >= 0 ? o : 10000 + i;
+            }
+            res.Sort((a, b) => idx[a].CompareTo(idx[b]));
+            return res;
+        }
+
+        // user overrides from settings.ini
+        public static void ApplyOverrides(DeviceState d)
+        {
+            string id = d.P.Id;
+            string n = Settings.Get("dev." + id + ".name", "");
+            if (n.Length > 0) d.P.Name = n;
+            string t = Settings.Get("dev." + id + ".type", "");
+            if (t.Length > 0) d.P.Type = t;
+            d.Hidden = Settings.GetBool("dev." + id + ".hidden", false);
+        }
+
+        static bool HasNameOverride(string id) { return Settings.Get("dev." + id + ".name", "").Length > 0; }
+
+        public static void SetName(DeviceState d, string name) { Settings.Set("dev." + d.P.Id + ".name", name); d.P.Name = name; Fire(); }
+        public static void SetType(DeviceState d, string type) { Settings.Set("dev." + d.P.Id + ".type", type); d.P.Type = type; Fire(); }
+        public static void SetHidden(DeviceState d, bool hidden) { Settings.SetBool("dev." + d.P.Id + ".hidden", hidden); d.Hidden = hidden; Fire(); }
+
+        public static void MoveInOrder(DeviceState d, int dir)
+        {
+            var cur = Ordered(true);
+            int i = cur.IndexOf(d), j = i + dir;
+            if (i < 0 || j < 0 || j >= cur.Count) return;
+            cur[i] = cur[j]; cur[j] = d;
+            var ids = new List<string>();
+            foreach (var x in cur) ids.Add(x.P.Id);
+            Settings.Set("dev_order", string.Join(",", ids.ToArray()));
+            Fire();
         }
 
         public static void Start()
@@ -357,6 +421,7 @@ charging_mask = 02
             foreach (var p in Profiles.Load())
             {
                 var d = new DeviceState { P = p };
+                ApplyOverrides(d);
                 lock (All) All.Add(d);
             }
             Settings.LoadValues(All);
@@ -397,13 +462,14 @@ charging_mask = 02
                         {
                             d = new DeviceState
                             {
-                                P = new Profile { Id = id, Name = f.Name, Type = Bluetooth.GuessType(f.Name), Protocol = "bluetooth" },
+                                P = new Profile { Id = id, Name = f.Name, Type = Bluetooth.GuessType(f.Name), Protocol = "bluetooth", Source = "bluetooth" },
                                 HideWhenDisconnected = true
                             };
+                            ApplyOverrides(d);
                             lock (All) All.Add(d);
                             changed = true;
                         }
-                        if (d.P.Name != f.Name) { d.P.Name = f.Name; changed = true; }
+                        if (!HasNameOverride(id) && d.P.Name != f.Name) { d.P.Name = f.Name; changed = true; }
                         if (d.Percent != f.Percent || d.Connected != f.Connected)
                         {
                             d.Percent = f.Percent; d.Connected = f.Connected; d.Charging = false;
@@ -1028,7 +1094,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.0.2";
+        public const string Current = "2.1.0";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
@@ -1154,6 +1220,7 @@ charging_mask = 02
         readonly Notifier notifier = new Notifier();
         HistoryForm historyForm;
         InspectorForm inspectorForm;
+        DevicesForm devicesForm;
         readonly System.Windows.Forms.Timer histTimer = new System.Windows.Forms.Timer();
         public static bool OfferWizard = false;
         readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("Запускать вместе с Windows");
@@ -1226,6 +1293,13 @@ charging_mask = 02
             notifier.Suppressed = () => hiddenForFullscreen;
             notifier.Light = () => light;
 
+            var devicesItem = new ToolStripMenuItem("Устройства…");
+            devicesItem.Click += (s, e) =>
+            {
+                if (devicesForm == null || devicesForm.IsDisposed) { devicesForm = new DevicesForm(); devicesForm.OpenWizard = OpenWizard; devicesForm.Show(); }
+                else { devicesForm.Reload(null); devicesForm.Activate(); }
+            };
+
             var historyItem = new ToolStripMenuItem("История заряда…");
             historyItem.Click += (s, e) =>
             {
@@ -1248,7 +1322,7 @@ charging_mask = 02
 
             var wizardItem = new ToolStripMenuItem("Найти новое устройство…");
             wizardItem.Click += (s, e) => OpenWizard();
-            menu.Items.AddRange(new ToolStripItem[] { updateItem, historyItem, wizardItem, notifyMenu, devMenu, new ToolStripSeparator(), autoItem, resetItem, checkItem,
+            menu.Items.AddRange(new ToolStripItem[] { updateItem, devicesItem, historyItem, wizardItem, notifyMenu, devMenu, new ToolStripSeparator(), autoItem, resetItem, checkItem,
                 new ToolStripSeparator(), exitItem, uninstallItem });
 
             onUpdateChanged = () => Ui(() => Redraw(true));
@@ -3052,6 +3126,208 @@ charging_mask = 02
             for (int i = 0; i <= last; i++) { if (i > 0) sb.Append(' '); sb.Append(d[i].ToString("X2")); }
             if (last < d.Length - 1) sb.Append("  (+" + (d.Length - 1 - last) + " нулей)");
             return sb.ToString();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Device list editor: rename, change icon, show/hide on the widget, order, delete own profiles.
+    // Overrides live in settings.ini (dev.<id>.name / .type / .hidden, dev_order).
+    // ---------------------------------------------------------------------------------------------
+    class DevicesForm : Form
+    {
+        readonly ListView list = new ListView();
+        readonly Button renameBtn = new Button(), upBtn = new Button(), downBtn = new Button(), deleteBtn = new Button(),
+                        findBtn = new Button(), closeBtn = new Button();
+        readonly ComboBox typeBox = new ComboBox();
+        readonly CheckBox showBox = new CheckBox();
+        readonly Label hint = new Label();
+        bool loading = false;
+        public Action OpenWizard;
+
+        static readonly string[] TypeIds = { "mouse", "headset", "keyboard", "gamepad", "other" };
+        static readonly string[] TypeNames = { "Мышь", "Наушники", "Клавиатура", "Геймпад", "Другое" };
+
+        public DevicesForm()
+        {
+            Text = "BatLook — устройства";
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Font = new Font("Segoe UI", 9.75f);
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(820, 440);
+            MinimumSize = new Size(700, 360);
+
+            list.View = View.Details;
+            list.FullRowSelect = true;
+            list.MultiSelect = false;
+            list.HideSelection = false;
+            list.SetBounds(12, 12, 600, 380);
+            list.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            list.Columns.Add("Устройство", 220);
+            list.Columns.Add("Иконка", 90);
+            list.Columns.Add("Заряд", 110);
+            list.Columns.Add("Откуда", 100);
+            list.Columns.Add("На плашке", 70);
+            list.SelectedIndexChanged += (s, e) => SyncControls();
+            list.DoubleClick += (s, e) => Rename();
+
+            int x = 624, y = 12, w = 184;
+            Action<Control, int> place = (c, h) =>
+            {
+                c.SetBounds(x, y, w, h);
+                c.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+                Controls.Add(c);
+                y += h + 8;
+            };
+            renameBtn.Text = "Переименовать…"; renameBtn.Click += (s, e) => Rename(); place(renameBtn, 30);
+            var tl = new Label { Text = "Иконка:", AutoSize = true }; place(tl, 20);
+            typeBox.DropDownStyle = ComboBoxStyle.DropDownList; typeBox.Items.AddRange(TypeNames);
+            typeBox.SelectedIndexChanged += (s, e) => ChangeType(); place(typeBox, 28);
+            showBox.Text = "Показывать на плашке"; showBox.CheckedChanged += (s, e) => ChangeShown(); place(showBox, 26);
+            upBtn.Text = "Выше"; upBtn.Click += (s, e) => MoveItem(-1); place(upBtn, 30);
+            downBtn.Text = "Ниже"; downBtn.Click += (s, e) => MoveItem(1); place(downBtn, 30);
+            deleteBtn.Text = "Удалить профиль"; deleteBtn.Click += (s, e) => Delete(); place(deleteBtn, 30);
+            y += 10;
+            findBtn.Text = "Найти новое устройство…"; findBtn.Click += (s, e) => { if (OpenWizard != null) OpenWizard(); }; place(findBtn, 30);
+
+            hint.SetBounds(12, 400, 600, 34);
+            hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            hint.ForeColor = Color.DimGray;
+            hint.Text = "Удалить можно только свои профили (созданные мастером). Встроенные и Bluetooth-устройства можно скрыть.";
+            closeBtn.Text = "Закрыть";
+            closeBtn.SetBounds(708, 400, 100, 30);
+            closeBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            closeBtn.Click += (s, e) => Close();
+
+            Controls.Add(list);
+            Controls.Add(hint);
+            Controls.Add(closeBtn);
+            Reload(null);
+        }
+
+        DeviceState Selected
+        {
+            get { return list.SelectedItems.Count == 0 ? null : list.SelectedItems[0].Tag as DeviceState; }
+        }
+
+        static string SourceName(DeviceState d)
+        {
+            switch (d.P.Source)
+            {
+                case "profiles.ini": return "мой профиль";
+                case "bluetooth": return "Bluetooth";
+                default: return "встроенный";
+            }
+        }
+
+        public void Reload(string selectId)
+        {
+            loading = true;
+            list.BeginUpdate();
+            list.Items.Clear();
+            foreach (var d in Devices.Ordered(true))
+            {
+                string charge = d.Percent < 0 ? "—" : d.Percent + "%" + (d.Charging ? " ⚡" : "");
+                if (!d.Connected) charge += d.Percent < 0 ? " не найдено" : " (не подключено)";
+                int ti = Array.IndexOf(TypeIds, d.P.Type);
+                var it = new ListViewItem(new[] { d.P.Name, TypeNames[ti < 0 ? 4 : ti], charge, SourceName(d), d.Hidden ? "нет" : "да" });
+                it.Tag = d;
+                if (d.Hidden) it.ForeColor = Color.Gray;
+                list.Items.Add(it);
+                if (d.P.Id == selectId) it.Selected = true;
+            }
+            list.EndUpdate();
+            if (list.SelectedItems.Count == 0 && list.Items.Count > 0) list.Items[0].Selected = true;
+            loading = false;
+            SyncControls();
+        }
+
+        void SyncControls()
+        {
+            var d = Selected;
+            loading = true;
+            bool any = d != null;
+            renameBtn.Enabled = typeBox.Enabled = showBox.Enabled = upBtn.Enabled = downBtn.Enabled = any;
+            deleteBtn.Enabled = any && d.P.Source == "profiles.ini";
+            if (any)
+            {
+                int ti = Array.IndexOf(TypeIds, d.P.Type);
+                typeBox.SelectedIndex = ti < 0 ? 4 : ti;
+                showBox.Checked = !d.Hidden;
+            }
+            loading = false;
+        }
+
+        void Rename()
+        {
+            var d = Selected;
+            if (d == null) return;
+            string name = Prompt("Название устройства:", d.P.Name);
+            if (name == null || name.Trim().Length == 0) return;
+            Devices.SetName(d, name.Trim());
+            Reload(d.P.Id);
+        }
+
+        void ChangeType()
+        {
+            var d = Selected;
+            if (loading || d == null || typeBox.SelectedIndex < 0) return;
+            Devices.SetType(d, TypeIds[typeBox.SelectedIndex]);
+            Reload(d.P.Id);
+        }
+
+        void ChangeShown()
+        {
+            var d = Selected;
+            if (loading || d == null) return;
+            Devices.SetHidden(d, !showBox.Checked);
+            Reload(d.P.Id);
+        }
+
+        void MoveItem(int dir)
+        {
+            var d = Selected;
+            if (d == null) return;
+            Devices.MoveInOrder(d, dir);
+            Reload(d.P.Id);
+        }
+
+        void Delete()
+        {
+            var d = Selected;
+            if (d == null || d.P.Source != "profiles.ini") return;
+            if (MessageBox.Show(this, "Удалить профиль «" + d.P.Name + "»?\n\nBatLook перезапустится.", "BatLook",
+                                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            try { Profiles.DeleteUser(d.P.Id); }
+            catch (Exception ex) { MessageBox.Show(this, "Не удалось удалить: " + ex.Message, "BatLook"); return; }
+            Process.Start(Application.ExecutablePath, "--updated");
+            Application.Exit();
+        }
+
+        string Prompt(string label, string value)
+        {
+            using (var f = new Form())
+            {
+                f.Text = "BatLook";
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.StartPosition = FormStartPosition.CenterParent;
+                f.MinimizeBox = f.MaximizeBox = false;
+                f.AutoScaleDimensions = new SizeF(96F, 96F);
+                f.AutoScaleMode = AutoScaleMode.Dpi;
+                f.Font = Font;
+                f.ClientSize = new Size(380, 120);
+                var l = new Label { Text = label, AutoSize = true, Location = new Point(12, 12) };
+                var t = new TextBox { Text = value };
+                t.SetBounds(12, 36, 356, 26);
+                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK };
+                ok.SetBounds(186, 78, 88, 30);
+                var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel };
+                cancel.SetBounds(280, 78, 88, 30);
+                f.Controls.AddRange(new Control[] { l, t, ok, cancel });
+                f.AcceptButton = ok;
+                f.CancelButton = cancel;
+                return f.ShowDialog(this) == DialogResult.OK ? t.Text : null;
+            }
         }
     }
 
