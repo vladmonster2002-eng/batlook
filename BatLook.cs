@@ -141,6 +141,9 @@ namespace BatLook
         public int MaxValue = 100;          // raw value that means 100%
         public int[] ChargingMatch = null;  // charging flag comes in a different report (null = same report)
         public int[] ChargingValues = null; // exact byte values meaning "charging" (instead of a bit mask)
+        public int[] FullValues = null;     // charging byte values meaning "fully charged" (for calibration)
+        public bool AutoCalibrate = false;  // calibrate = auto: adopt the raw value seen at full charge as 100%
+        public int CalibratedMax = 0;       // raw value that means 100% after calibration (0 = not calibrated)
         public int OfflineByte = -1, OfflineValue = 0;   // e.g. "headset off" while the dongle is plugged in
 
         // protocol = request: the app asks, the device answers
@@ -298,6 +301,8 @@ charging_mask = 02
                             if (cur.Pids.Count > 0) cur.Pid = cur.Pids[0];
                             break;
                         case "charging_values": cur.ChargingValues = Pattern(val); break;
+                        case "full_values": cur.FullValues = Pattern(val); break;
+                        case "calibrate": cur.AutoCalibrate = val.ToLowerInvariant() == "auto"; break;
                         case "usage_page": cur.UsagePage = Hex(val); break;
                         case "input_len": cur.InputLen = int.Parse(val); break;
                         case "interface": cur.Iface = val.ToLowerInvariant(); break;
@@ -344,6 +349,12 @@ charging_mask = 02
         public bool Hidden = false;                 // hidden by the user in the device list
         public DateTime UnplugAt = DateTime.MinValue;   // when charging stopped (readings jump right after)
         public int PendingPct = -1;                     // suspicious jump waiting for confirmation
+        public volatile int Raw = -1;                   // last raw value of the percentage byte
+        // calibration bookkeeping (see Calibration)
+        public int SessionMax = -1, SessionStartRaw = -1;
+        public DateTime SessionStart, PlateauSince;
+        public bool FullHandled, ReportedFull;
+        public volatile bool CalibratedNotice;
 
         // shown on the widget only once we have ever heard from it
         public bool Seen { get { return Connected || (Percent >= 0 && !HideWhenDisconnected); } }
@@ -397,6 +408,13 @@ charging_mask = 02
             string t = Settings.Get("dev." + id + ".type", "");
             if (t.Length > 0) d.P.Type = t;
             d.Hidden = Settings.GetBool("dev." + id + ".hidden", false);
+            foreach (var part in Settings.Get("dev." + id + ".pids", "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                ushort pid;
+                if (ushort.TryParse(part, System.Globalization.NumberStyles.HexNumber, null, out pid) && !d.P.Pids.Contains(pid)) d.P.Pids.Add(pid);
+            }
+            int rawFull;
+            if (int.TryParse(Settings.Get("dev." + id + ".raw_full", ""), out rawFull) && rawFull > 0) d.P.CalibratedMax = rawFull;
         }
 
         static bool HasNameOverride(string id) { return Settings.Get("dev." + id + ".name", "").Length > 0; }
@@ -432,7 +450,7 @@ charging_mask = 02
             foreach (var d in All)
             {
                 var dev = d;
-                var t = new Thread(() => Loop(dev)); t.IsBackground = true; t.Start();
+                var t = new Thread(() => Supervise(dev)); t.IsBackground = true; t.Start();
             }
             var bt = new Thread(BluetoothLoop); bt.IsBackground = true; bt.Start();
         }
@@ -491,74 +509,235 @@ charging_mask = 02
             }
         }
 
-        static void Loop(DeviceState d)
+        class Channel
         {
-            var p = d.P;
-            bool request = p.Protocol == "request";
+            public string Path;
+            public int InLen, OutLen, FeatLen;
+            public ushort Pid;
+            public bool Candidate;   // same vendor, unknown product id: listened to, trusted only after a matching report
+        }
+
+        // Keeps a reader on EVERY matching channel at once: the dongle and the device on its cable can both be
+        // present (some dongles keep talking while the device charges), and either may be the one that reports.
+        static void Supervise(DeviceState d)
+        {
+            var active = new Dictionary<string, bool>();        // path -> counts as "connected"
+            var rejected = new Dictionary<string, DateTime>();  // candidate paths that turned out to be something else
             while (true)
             {
                 try
                 {
-                    int len, outLen, featLen;
-                    string path = FindPath(p, out len, out outLen, out featLen);
-                    if (path != null)
+                    foreach (var ch in FindChannels(d.P))
                     {
-                        using (var h = Native.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                        lock (active)
                         {
-                            if (!h.IsInvalid)
-                            {
-                                // push devices: the dongle is there = connected; request devices: only once they answer
-                                if (!request) { d.Connected = true; Fire(); }
-                                var alive = new bool[] { true };
-                                if (request)
-                                {
-                                    string wpath = path; int ol = outLen, fl = featLen;
-                                    var wt = new Thread(() => RequestLoop(d, wpath, ol, fl, alive)); wt.IsBackground = true; wt.Start();
-                                }
-                                try
-                                {
-                                    var buf = new byte[Math.Max(Math.Max(len, p.MinLength), 1)];
-                                    while (true)
-                                    {
-                                        int n;
-                                        if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
-                                        int pct; bool chg, off;
-                                        int kind = Interpret(p, buf, n, out pct, out chg, out off);
-                                        if (kind == 1 && off)
-                                        {
-                                            if (d.Connected) { d.Connected = false; Fire(); }
-                                        }
-                                        else if (kind == 1)
-                                        {
-                                            if (p.ChargingByte >= 0 && p.ChargingMatch == null) SetCharging(d, chg);
-                                            if (AcceptPercent(d, pct)) { d.Percent = pct; d.LastUpdate = DateTime.Now; }
-                                            d.Connected = true;
-                                            Fire();
-                                        }
-                                        else if (kind == 2 && d.Charging != chg)
-                                        {
-                                            SetCharging(d, chg);
-                                            Fire();
-                                        }
-                                    }
-                                }
-                                finally { alive[0] = false; }
-                            }
+                            if (active.ContainsKey(ch.Path)) continue;
+                            DateTime until;
+                            if (ch.Candidate && rejected.TryGetValue(ch.Path, out until) && DateTime.Now < until) continue;
+                            active[ch.Path] = !ch.Candidate;
                         }
+                        var c = ch;
+                        var t = new Thread(() => ReadChannel(d, c, active, rejected)); t.IsBackground = true; t.Start();
                     }
                 }
-                catch (Exception ex) { Dbg.Log(p.Id + ": " + ex.Message); }
-                if (d.Connected) { d.Connected = false; Fire(); }
+                catch (Exception ex) { Dbg.Log(d.P.Id + ": " + ex.Message); }
+
+                int live = 0;
+                lock (active) foreach (var v in active.Values) if (v) live++;
+                if (d.P.Protocol != "request")
+                {
+                    if (d.Connected != (live > 0)) { d.Connected = live > 0; Fire(); }
+                }
+                else if (live == 0 && d.Connected) { d.Connected = false; Fire(); }
                 Thread.Sleep(3000);
             }
         }
 
+        static string ShortPath(string path)
+        {
+            var m = Regex.Match(path, "vid_[0-9a-f]{4}&pid_[0-9a-f]{4}(&mi_[0-9a-f]+)?(&col[0-9a-f]+)?", RegexOptions.IgnoreCase);
+            return m.Success ? m.Value.ToUpperInvariant() : path;
+        }
+
+        static void ReadChannel(DeviceState d, Channel ch, Dictionary<string, bool> active, Dictionary<string, DateTime> rejected)
+        {
+            var p = d.P;
+            bool request = p.Protocol == "request" && !ch.Candidate;
+            var alive = new bool[] { true };
+            try
+            {
+                using (var h = Native.CreateFile(ch.Path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                {
+                    if (h.IsInvalid) return;
+                    Dbg.Log(p.Id + ": " + (ch.Candidate ? "trying" : "listening") + " " + ShortPath(ch.Path));
+                    if (request)
+                    {
+                        var t = new Thread(() => RequestLoop(d, ch.Path, ch.OutLen, ch.FeatLen, alive)); t.IsBackground = true; t.Start();
+                    }
+                    var buf = new byte[Math.Max(Math.Max(ch.InLen, p.MinLength), 1)];
+                    bool trusted = !ch.Candidate;
+                    int foreign = 0;
+                    while (true)
+                    {
+                        int n;
+                        if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
+                        int pct, raw, chgRaw; bool chg, off;
+                        int kind = Interpret(p, buf, n, out pct, out raw, out chg, out chgRaw, out off);
+                        if (!trusted)
+                        {
+                            if (kind == 1 && !off)
+                            {
+                                trusted = true;
+                                Learn(d, ch.Pid);
+                                lock (active) active[ch.Path] = true;
+                            }
+                            else
+                            {
+                                if (++foreign >= 20) { lock (active) rejected[ch.Path] = DateTime.Now.AddMinutes(10); break; }
+                                continue;
+                            }
+                        }
+                        Apply(d, kind, pct, raw, chg, chgRaw, off);
+                    }
+                }
+            }
+            catch (Exception ex) { Dbg.Log(p.Id + ": " + ex.Message); }
+            finally
+            {
+                alive[0] = false;
+                lock (active) active.Remove(ch.Path);
+            }
+        }
+
+        static void Apply(DeviceState d, int kind, int pct, int raw, bool chg, int chgRaw, bool off)
+        {
+            var p = d.P;
+            if (kind == 1 && off)
+            {
+                if (d.Connected) { d.Connected = false; Fire(); }
+                return;
+            }
+            if (kind == 1)
+            {
+                if (p.ChargingByte >= 0 && p.ChargingMatch == null) SetCharging(d, chg, chgRaw);
+                if (AcceptPercent(d, pct)) { d.Percent = pct; d.Raw = raw; d.LastUpdate = DateTime.Now; }
+                d.Connected = true;
+                Calibration.Observe(d);
+                Fire();
+            }
+            else if (kind == 2)
+            {
+                bool changed = d.Charging != chg;
+                SetCharging(d, chg, chgRaw);
+                Calibration.Observe(d);
+                if (changed) Fire();
+            }
+        }
+
+        // the same device seen under another product id (e.g. on its USB cable) - remember it
+        static void Learn(DeviceState d, ushort pid)
+        {
+            var ids = new List<string>();
+            lock (d.P.Pids)
+            {
+                if (d.P.Pids.Contains(pid)) return;
+                d.P.Pids.Add(pid);
+                foreach (var x in d.P.Pids) ids.Add(x.ToString("X4"));
+            }
+            Settings.Set("dev." + d.P.Id + ".pids", string.Join(" ", ids.ToArray()));
+            Dbg.Log(d.P.Id + ": learned product id " + pid.ToString("X4") + " (same device on another connection)");
+        }
+
+        static bool ClaimedByOther(Profile p, ushort pid)
+        {
+            lock (All)
+                foreach (var o in All)
+                    if (o.P != p && o.P.Vid == p.Vid && o.P.Pids.Contains(pid)) return true;
+            return false;
+        }
+
+        static readonly Regex VidPidRx = new Regex("vid_([0-9a-f]{4})&pid_([0-9a-f]{4})", RegexOptions.IgnoreCase);
+
+        static List<Channel> FindChannels(Profile p)
+        {
+            var exact = new List<Channel>();
+            var fallback = new List<Channel>();
+            var candidates = new List<Channel>();
+            List<ushort> pids;
+            lock (p.Pids) pids = new List<ushort>(p.Pids);
+            // a device can be recognised under a new product id only if its profile is specific enough
+            bool learnable = p.Protocol == "push" && p.UsagePage >= 0 && p.InputLen > 0 && p.Match.Length >= 2;
+
+            Guid g; Native.HidD_GetHidGuid(out g);
+            IntPtr set = Native.SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
+            try
+            {
+                for (int i = 0; ; i++)
+                {
+                    var d = new Native.SP_DEVICE_INTERFACE_DATA(); d.cbSize = Marshal.SizeOf(d);
+                    if (!Native.SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref g, i, ref d)) break;
+                    int req;
+                    Native.SetupDiGetDeviceInterfaceDetail(set, ref d, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                    IntPtr det = Marshal.AllocHGlobal(req);
+                    string path = null;
+                    try
+                    {
+                        Marshal.WriteInt32(det, IntPtr.Size == 8 ? 8 : 6);
+                        if (Native.SetupDiGetDeviceInterfaceDetail(set, ref d, det, req, out req, IntPtr.Zero))
+                            path = Marshal.PtrToStringUni(new IntPtr(det.ToInt64() + 4));
+                    }
+                    finally { Marshal.FreeHGlobal(det); }
+                    if (path == null) continue;
+
+                    var m = VidPidRx.Match(path);
+                    if (!m.Success) continue;
+                    ushort vid = Convert.ToUInt16(m.Groups[1].Value, 16), pid = Convert.ToUInt16(m.Groups[2].Value, 16);
+                    if (vid != p.Vid) continue;
+                    bool known = pids.Contains(pid);
+                    if (!known && (!learnable || ClaimedByOther(p, pid))) continue;
+
+                    using (var q = Native.CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                    {
+                        if (q.IsInvalid) continue;
+                        IntPtr pd;
+                        if (!Native.HidD_GetPreparsedData(q, out pd)) continue;
+                        var c = new Native.HIDP_CAPS();
+                        Native.HidP_GetCaps(pd, ref c);
+                        Native.HidD_FreePreparsedData(pd);
+                        var ch = new Channel
+                        {
+                            Path = path, Pid = pid, InLen = c.InputReportByteLength,
+                            OutLen = c.OutputReportByteLength, FeatLen = c.FeatureReportByteLength
+                        };
+                        bool pageOk = p.UsagePage < 0 || c.UsagePage == p.UsagePage;
+                        bool lenOk = p.InputLen <= 0 || c.InputReportByteLength == p.InputLen;
+                        if (known)
+                        {
+                            if (pageOk && lenOk && c.InputReportByteLength > 0 && (p.UsagePage >= 0 || p.InputLen > 0)) exact.Add(ch);
+                            else if (p.Iface.Length > 0 && path.ToLowerInvariant().Contains(p.Iface)) fallback.Add(ch);
+                        }
+                        else if (c.UsagePage == p.UsagePage && c.InputReportByteLength == p.InputLen)
+                        {
+                            ch.Candidate = true;
+                            candidates.Add(ch);
+                        }
+                    }
+                }
+            }
+            finally { Native.SetupDiDestroyDeviceInfoList(set); }
+
+            var res = exact.Count > 0 ? exact : fallback;
+            res.AddRange(candidates);
+            return res;
+        }
+
         const double HoldAfterUnplugSeconds = 3;
 
-        static void SetCharging(DeviceState d, bool chg)
+        static void SetCharging(DeviceState d, bool chg, int chgRaw)
         {
             if (d.Charging && !chg) d.UnplugAt = DateTime.Now;
             d.Charging = chg;
+            d.ReportedFull = chg && d.P.FullValues != null && Array.IndexOf(d.P.FullValues, chgRaw) >= 0;
         }
 
         // Right after the charger is removed many devices briefly report a wrong (often 100%) value.
@@ -636,82 +815,32 @@ charging_mask = 02
         }
 
         // 0 = not ours, 1 = percentage report (or "offline"), 2 = charging-only report
-        public static int Interpret(Profile p, byte[] buf, int n, out int pct, out bool charging, out bool offline)
+        public static int Interpret(Profile p, byte[] buf, int n, out int pct, out int raw, out bool charging, out int chgRaw, out bool offline)
         {
-            pct = -1; charging = false; offline = false;
+            pct = -1; raw = -1; charging = false; chgRaw = -1; offline = false;
             if (n >= p.PercentLength && Matches(p.Match, buf, n))
             {
                 if (p.OfflineByte >= 0 && buf[p.OfflineByte] == p.OfflineValue) { offline = true; return 1; }
-                int raw = buf[p.PercentByte];
-                if (raw > p.MaxValue) return 0;
-                pct = p.MaxValue == 100 ? raw : (int)Math.Round(raw * 100.0 / p.MaxValue);
-                if (p.ChargingByte >= 0 && p.ChargingMatch == null) charging = IsCharging(p, buf[p.ChargingByte]);
+                raw = buf[p.PercentByte];
+                if (raw > Math.Max(p.MaxValue, p.CalibratedMax)) return 0;
+                int max = p.CalibratedMax > 0 ? p.CalibratedMax : p.MaxValue;
+                pct = Math.Min(100, max == 100 ? raw : (int)Math.Round(raw * 100.0 / max));
+                if (p.ChargingByte >= 0 && p.ChargingMatch == null)
+                {
+                    chgRaw = buf[p.ChargingByte];
+                    charging = IsCharging(p, buf[p.ChargingByte]);
+                }
                 return 1;
             }
             if (p.ChargingMatch != null && p.ChargingByte >= 0 && p.ChargingByte < n && Matches(p.ChargingMatch, buf, n))
             {
+                chgRaw = buf[p.ChargingByte];
                 charging = IsCharging(p, buf[p.ChargingByte]);
                 return 2;
             }
             return 0;
         }
 
-        static string FindPath(Profile p, out int inputLen, out int outLen, out int featLen)
-        {
-            inputLen = p.InputLen; outLen = 0; featLen = 0;
-            string fallback = null; int fallbackLen = p.InputLen, fbOut = 0, fbFeat = 0;
-            var vidpids = new List<string>();
-            foreach (var pid in p.Pids) vidpids.Add("vid_" + p.Vid.ToString("x4") + "&pid_" + pid.ToString("x4"));
-            Guid g; Native.HidD_GetHidGuid(out g);
-            IntPtr set = Native.SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
-            try
-            {
-                for (int i = 0; ; i++)
-                {
-                    var d = new Native.SP_DEVICE_INTERFACE_DATA(); d.cbSize = Marshal.SizeOf(d);
-                    if (!Native.SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref g, i, ref d)) break;
-                    int req;
-                    Native.SetupDiGetDeviceInterfaceDetail(set, ref d, IntPtr.Zero, 0, out req, IntPtr.Zero);
-                    IntPtr det = Marshal.AllocHGlobal(req);
-                    string path = null;
-                    try
-                    {
-                        Marshal.WriteInt32(det, IntPtr.Size == 8 ? 8 : 6);
-                        if (Native.SetupDiGetDeviceInterfaceDetail(set, ref d, det, req, out req, IntPtr.Zero))
-                            path = Marshal.PtrToStringUni(new IntPtr(det.ToInt64() + 4));
-                    }
-                    finally { Marshal.FreeHGlobal(det); }
-                    if (path == null) continue;
-                    string lp = path.ToLowerInvariant();
-                    if (!vidpids.Exists(vp => lp.Contains(vp))) continue;
-
-                    using (var q = Native.CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
-                    {
-                        if (q.IsInvalid) continue;
-                        IntPtr pd;
-                        if (!Native.HidD_GetPreparsedData(q, out pd)) continue;
-                        var c = new Native.HIDP_CAPS();
-                        Native.HidP_GetCaps(pd, ref c);
-                        Native.HidD_FreePreparsedData(pd);
-                        bool pageOk = p.UsagePage < 0 || c.UsagePage == p.UsagePage;
-                        bool lenOk = p.InputLen <= 0 || c.InputReportByteLength == p.InputLen;
-                        if (pageOk && lenOk && c.InputReportByteLength > 0 && (p.UsagePage >= 0 || p.InputLen > 0))
-                        {
-                            inputLen = c.InputReportByteLength; outLen = c.OutputReportByteLength; featLen = c.FeatureReportByteLength;
-                            return path;
-                        }
-                        if (p.Iface.Length > 0 && lp.Contains(p.Iface))
-                        {
-                            fallback = path; fallbackLen = c.InputReportByteLength;
-                            fbOut = c.OutputReportByteLength; fbFeat = c.FeatureReportByteLength;
-                        }
-                    }
-                }
-            }
-            finally { Native.SetupDiDestroyDeviceInfoList(set); }
-            inputLen = fallbackLen; outLen = fbOut; featLen = fbFeat;
-            return fallback;
-        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -921,6 +1050,74 @@ charging_mask = 02
         }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Adaptive calibration. A full charge tells us which raw value really means 100%:
+    //  - the device says "full" (profile key full_values), or
+    //  - while charging the raw value rose and then stayed flat for 30 minutes.
+    // Profiles with calibrate = auto (made by the wizard) adopt that value automatically;
+    // any device can also be calibrated by hand in "Devices…" ("fully charged now").
+    // ---------------------------------------------------------------------------------------------
+    static class Calibration
+    {
+        const double PlateauMinutes = 30;
+
+        public static void Observe(DeviceState d)
+        {
+            var p = d.P;
+            if (p.Protocol == "bluetooth") return;
+            lock (d)
+            {
+                if (!d.Charging)
+                {
+                    d.SessionMax = -1; d.SessionStartRaw = -1; d.FullHandled = false; d.ReportedFull = false;
+                    return;
+                }
+                if (d.Raw < 0) return;
+                DateTime now = DateTime.Now;
+                if (d.SessionMax < 0) { d.SessionMax = d.SessionStartRaw = d.Raw; d.SessionStart = d.PlateauSince = now; }
+                else if (d.Raw > d.SessionMax) { d.SessionMax = d.Raw; d.PlateauSince = now; }
+                if (d.FullHandled) return;
+
+                bool plateau = (now - d.PlateauSince).TotalMinutes >= PlateauMinutes && d.SessionMax >= d.SessionStartRaw + 5;
+                if (!d.ReportedFull && !plateau) return;
+                d.FullHandled = true;
+
+                int target = d.SessionMax;
+                int current = p.CalibratedMax > 0 ? p.CalibratedMax : p.MaxValue;
+                Dbg.Log(p.Id + ": full charge detected (" + (d.ReportedFull ? "device says full" : "plateau") + "), raw " + target + ", 100% is now raw " + current);
+                if (!p.AutoCalibrate || target <= 0 || target == current) return;
+                if (target < current / 2) return;   // implausible, ignore
+                Set(d, target, true);
+            }
+        }
+
+        // between reports: plateau detection needs time to pass
+        public static void Tick()
+        {
+            List<DeviceState> all;
+            lock (Devices.All) all = new List<DeviceState>(Devices.All);
+            foreach (var d in all) if (d.Connected) Observe(d);
+        }
+
+        public static void Set(DeviceState d, int rawFull, bool auto)
+        {
+            if (rawFull <= 0) return;
+            d.P.CalibratedMax = rawFull;
+            Settings.Set("dev." + d.P.Id + ".raw_full", rawFull.ToString());
+            if (d.Raw >= 0) d.Percent = Math.Min(100, (int)Math.Round(d.Raw * 100.0 / rawFull));
+            if (auto) d.CalibratedNotice = true;
+            Dbg.Log(d.P.Id + ": calibrated, 100% = raw " + rawFull + (auto ? " (automatic)" : " (by the user)"));
+        }
+
+        public static void Reset(DeviceState d)
+        {
+            d.P.CalibratedMax = 0;
+            Settings.Set("dev." + d.P.Id + ".raw_full", "");
+            if (d.Raw >= 0) d.Percent = Math.Min(100, (int)Math.Round(d.Raw * 100.0 / d.P.MaxValue));
+            Dbg.Log(d.P.Id + ": calibration reset");
+        }
+    }
+
     static class Settings
     {
         static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BatLook"); } }
@@ -1120,7 +1317,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.1.4";
+        public const string Current = "2.2.0";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
@@ -1333,7 +1530,7 @@ charging_mask = 02
                 else historyForm.Activate();
             };
             histTimer.Interval = 5 * 60 * 1000;
-            histTimer.Tick += (s, e) => History.Record(false);
+            histTimer.Tick += (s, e) => { Calibration.Tick(); History.Record(false); };
 
             var devMenu = new ToolStripMenuItem("Для разработчиков");
             var inspItem = new ToolStripMenuItem("Просмотр сообщений устройств…");
@@ -2051,11 +2248,14 @@ charging_mask = 02
         public int SrcIndex, Len, PctByte, Score, Current, Reports;
         public int[] Match;
         public int ChgByte = -1, ChgMask = 0;
+        public bool MatchesUser;
+        public int Top;   // biggest value seen
 
         public override string ToString()
         {
             string m = string.Join(" ", Array.ConvertAll(Match, v => v < 0 ? "??" : v.ToString("X2")));
-            string s = "Заряд " + Current + "%   —   байт " + PctByte + " в сообщении [" + m + " …]";
+            string s = (Top <= 100 ? "Заряд " + Current + "%" : "Значение " + Current + " из 255") + (MatchesUser ? "" : " (не совпадает с указанным)") +
+                       "   —   байт " + PctByte + " в сообщении [" + m + " …]";
             if (ChgByte >= 0) s += ",  зарядка: байт " + ChgByte + " (бит " + ChgMask.ToString("X2") + ")";
             return s + "   · сообщений: " + Reports;
         }
@@ -2087,11 +2287,11 @@ charging_mask = 02
                 for (int i = 1; i < len; i++)
                 {
                     bool ok = true, allZero = true;
-                    int exact = 0, near = 0, mn = 255, mx = 0;
+                    int exact = 0, near = 0, mn = 255, mx = 0, top = 0;
                     foreach (var r in g)
                     {
                         int v = r.D[i];
-                        if (v > 100) { ok = false; break; }
+                        top = Math.Max(top, v);
                         if (v != 0) allZero = false;
                         if (v == userPct) exact++;
                         if (userPct >= 0 && Math.Abs(v - userPct) <= 2) near++;
@@ -2099,17 +2299,12 @@ charging_mask = 02
                     }
                     if (!ok || allZero) continue;
 
+                    if (mx >= mn && mx - mn > 25) continue;   // jumps around too much for a battery
                     int score;
-                    if (userPct >= 0)
-                    {
-                        if (near == 0) continue;
-                        score = exact * 3 + near;
-                    }
-                    else
-                    {
-                        if (mx >= mn && mx - mn > 25) continue;   // jumps around too much for a battery
-                        score = 1;
-                    }
+                    bool matchesUser = userPct >= 0 && near > 0 && top <= 100;
+                    if (matchesUser) score = 10 + exact * 3 + near;
+                    else if (top <= 100) score = 1;   // could still be the level if the entered percentage was off
+                    else score = 0;                   // 0..255 scale: calibration at the first full charge will fix it
 
                     // the bytes before the percentage that never change become the "match" signature
                     var match = new int[i];
@@ -2124,7 +2319,8 @@ charging_mask = 02
                     var c = new Candidate
                     {
                         Src = rec.Srcs[g[0].Src], SrcIndex = g[0].Src, Len = len, PctByte = i, Match = match,
-                        Score = score, Current = g[g.Count - 1].D[i], Reports = g.Count
+                        Score = score, Current = g[g.Count - 1].D[i], Reports = g.Count,
+                        MatchesUser = matchesUser, Top = top
                     };
 
                     // charging flag: a bit that is set while charging and never set otherwise
@@ -2481,9 +2677,15 @@ charging_mask = 02
             else if (cands.Count == 0)
                 info.Text = "Сообщения есть (" + rec.Count + "), но значения, похожего на заряд" + (userPct >= 0 ? " " + userPct + "%" : "") +
                             ", в них не нашлось. Проверьте процент или пройдите запись ещё раз — особенно шаги с зарядкой и выключением.";
-            else
+            else if (cands[0].MatchesUser)
                 info.Text = "Похоже, нашли! Выберите вариант, в котором процент совпадает с настоящим — обычно это первый. " +
-                            "Если в варианте указана зарядка — BatLook будет показывать и её.";
+                            "Если в варианте указана зарядка — BatLook будет показывать и её. При первой полной зарядке BatLook сам уточнит шкалу.";
+            else if (userPct < 0)
+                info.Text = "Ниже — значения, похожие на заряд. Выберите правдоподобный вариант: при первой полной зарядке BatLook сам откалибрует шкалу " +
+                            "(или нажмите «Сейчас заряжено на 100%» в «Устройствах»).";
+            else
+                info.Text = "Точного совпадения с указанным процентом нет — возможно, процент был указан неточно. Ниже — значения, похожие на заряд. " +
+                            "Выберите правдоподобный вариант: при первой полной зарядке BatLook сам откалибрует шкалу (или нажмите «Сейчас заряжено на 100%» в «Устройствах»).";
         }
 
         string WriteLog()
@@ -2535,6 +2737,8 @@ charging_mask = 02
             if (c.Src.Iface.Length > 0) sb.AppendLine("interface = " + c.Src.Iface);
             sb.AppendLine("match = " + string.Join(" ", Array.ConvertAll(c.Match, v => v < 0 ? "??" : v.ToString("X2"))));
             sb.AppendLine("percent_byte = " + c.PctByte);
+            if (c.Top > 100) sb.AppendLine("max_value = 255");
+            sb.AppendLine("calibrate = auto");
             if (c.ChgByte >= 0)
             {
                 sb.AppendLine("charging_byte = " + c.ChgByte);
@@ -2693,6 +2897,11 @@ charging_mask = 02
                     Show(d.P.Name, con ? "Подключено" : "Отключено", Gray);
                 t.WasConnected = con;
                 t.Known = true;
+                if (d.CalibratedNotice)
+                {
+                    d.CalibratedNotice = false;
+                    Show(d.P.Name, "Откалибровано по полной зарядке: теперь полный заряд = 100%", Green);
+                }
                 if (!con || pct < 0) continue;   // stale values from the last session don't count
 
                 if (chg)
@@ -3218,7 +3427,7 @@ charging_mask = 02
     {
         readonly ListView list = new ListView();
         readonly Button renameBtn = new Button(), upBtn = new Button(), downBtn = new Button(), deleteBtn = new Button(),
-                        findBtn = new Button(), closeBtn = new Button();
+                        findBtn = new Button(), closeBtn = new Button(), calibBtn = new Button(), calibResetBtn = new Button();
         readonly ComboBox typeBox = new ComboBox();
         readonly CheckBox showBox = new CheckBox();
         readonly Label hint = new Label();
@@ -3235,14 +3444,14 @@ charging_mask = 02
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Segoe UI", 9.75f);
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(820, 440);
-            MinimumSize = new Size(700, 360);
+            ClientSize = new Size(820, 500);
+            MinimumSize = new Size(700, 460);
 
             list.View = View.Details;
             list.FullRowSelect = true;
             list.MultiSelect = false;
             list.HideSelection = false;
-            list.SetBounds(12, 12, 600, 380);
+            list.SetBounds(12, 12, 600, 440);
             list.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             list.Columns.Add("Устройство", 220);
             list.Columns.Add("Иконка", 90);
@@ -3268,15 +3477,18 @@ charging_mask = 02
             upBtn.Text = "Выше"; upBtn.Click += (s, e) => MoveItem(-1); place(upBtn, 30);
             downBtn.Text = "Ниже"; downBtn.Click += (s, e) => MoveItem(1); place(downBtn, 30);
             deleteBtn.Text = "Удалить профиль"; deleteBtn.Click += (s, e) => Delete(); place(deleteBtn, 30);
+            calibBtn.Text = "Сейчас заряжено на 100%"; calibBtn.Click += (s, e) => CalibrateNow(); place(calibBtn, 30);
+            calibResetBtn.Text = "Сбросить калибровку"; calibResetBtn.Click += (s, e) => CalibrateReset(); place(calibResetBtn, 30);
             y += 10;
             findBtn.Text = "Найти новое устройство…"; findBtn.Click += (s, e) => { if (OpenWizard != null) OpenWizard(); }; place(findBtn, 30);
 
-            hint.SetBounds(12, 400, 600, 34);
+            hint.SetBounds(12, 460, 600, 34);
             hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             hint.ForeColor = Color.DimGray;
-            hint.Text = "Удалить можно только свои профили (созданные мастером). Встроенные и Bluetooth-устройства можно скрыть.";
+            hint.Text = "Удалить можно только свои профили (созданные мастером). Калибровка: нажмите «Сейчас заряжено на 100%» сразу после полной зарядки, " +
+                        "если устройство показывает меньше. Профили мастера калибруются сами при первой полной зарядке.";
             closeBtn.Text = "Закрыть";
-            closeBtn.SetBounds(708, 400, 100, 30);
+            closeBtn.SetBounds(708, 460, 100, 30);
             closeBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             closeBtn.Click += (s, e) => Close();
 
@@ -3310,6 +3522,7 @@ charging_mask = 02
             {
                 string charge = d.Percent < 0 ? "—" : d.Percent + "%" + (d.Charging ? " ⚡" : "");
                 if (!d.Connected) charge += d.Percent < 0 ? " не найдено" : " (не подключено)";
+                if (d.P.CalibratedMax > 0) charge += " · калибр.";
                 int ti = Array.IndexOf(TypeIds, d.P.Type);
                 var it = new ListViewItem(new[] { d.P.Name, TypeNames[ti < 0 ? 4 : ti], charge, SourceName(d), d.Hidden ? "нет" : "да" });
                 it.Tag = d;
@@ -3330,6 +3543,8 @@ charging_mask = 02
             bool any = d != null;
             renameBtn.Enabled = typeBox.Enabled = showBox.Enabled = upBtn.Enabled = downBtn.Enabled = any;
             deleteBtn.Enabled = any && d.P.Source == "profiles.ini";
+            calibBtn.Enabled = any && d.P.Protocol != "bluetooth" && d.Connected && d.Raw > 0;
+            calibResetBtn.Enabled = any && d.P.CalibratedMax > 0;
             if (any)
             {
                 int ti = Array.IndexOf(TypeIds, d.P.Type);
@@ -3362,6 +3577,25 @@ charging_mask = 02
             var d = Selected;
             if (loading || d == null) return;
             Devices.SetHidden(d, !showBox.Checked);
+            Reload(d.P.Id);
+        }
+
+        void CalibrateNow()
+        {
+            var d = Selected;
+            if (d == null || d.Raw <= 0) return;
+            if (MessageBox.Show(this, "Устройство «" + d.P.Name + "» сейчас заряжено полностью?\n\n" +
+                                "BatLook запомнит текущее значение (" + d.Raw + ") как 100%. Делайте это только сразу после полной зарядки.",
+                                "BatLook — калибровка", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Calibration.Set(d, d.Raw, false);
+            Reload(d.P.Id);
+        }
+
+        void CalibrateReset()
+        {
+            var d = Selected;
+            if (d == null) return;
+            Calibration.Reset(d);
             Reload(d.P.Id);
         }
 
