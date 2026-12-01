@@ -1028,7 +1028,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.0.0";
+        public const string Current = "2.0.1";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "devices.ini", "build.bat", "uninstall.bat" };
 
@@ -1270,7 +1270,7 @@ charging_mask = 02
             {
                 if (!menu.Visible) { menuWatch.Stop(); return; }
                 bool down = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x04) & 0x8000) != 0;
-                if (down && !menu.Bounds.Contains(Cursor.Position)) CloseMenu();
+                if (down && !CursorInMenu(menu, Cursor.Position)) CloseMenu();
                 else if ((Native.GetAsyncKeyState(0x1B) & 0x8000) != 0) CloseMenu();
             };
             menu.Closed += (s, e) => { lastMenuClose = DateTime.Now; menuWatch.Stop(); };
@@ -1392,6 +1392,18 @@ charging_mask = 02
             menu.Show(Cursor.Position);
             try { Native.SetForegroundWindow(menu.Handle); } catch { }
             menuWatch.Start();
+        }
+
+        // the main menu and every open submenu (submenus are separate windows next to it)
+        static bool CursorInMenu(ToolStrip strip, Point pt)
+        {
+            if (strip.Visible && strip.Bounds.Contains(pt)) return true;
+            foreach (ToolStripItem it in strip.Items)
+            {
+                var dd = it as ToolStripDropDownItem;
+                if (dd != null && dd.HasDropDownItems && dd.DropDown.Visible && CursorInMenu(dd.DropDown, pt)) return true;
+            }
+            return false;
         }
 
         void CloseMenu()
