@@ -41,6 +41,16 @@ namespace BatLook
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string name);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+        [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+        [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
+
+        public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+        [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint evMin, uint evMax, IntPtr hmod, WinEventProc proc, uint pid, uint tid, uint flags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
 
         // HID
         [DllImport("hid.dll")] public static extern void HidD_GetHidGuid(out Guid g);
@@ -257,6 +267,10 @@ namespace BatLook
         int offset = 0;              // user drag offset in pixels (negative = further left)
         bool dragging = false, dragMoved = false;
         int dragStartX = 0, dragStartOffset = 0;
+        readonly System.Windows.Forms.Timer menuWatch = new System.Windows.Forms.Timer();
+        DateTime lastMenuClose = DateTime.MinValue;
+        Native.WinEventProc fgProc;   // kept in a field so the GC doesn't collect the callback
+        IntPtr fgHook = IntPtr.Zero;
 
         public Widget()
         {
@@ -283,6 +297,7 @@ namespace BatLook
 
             MouseDown += (s, e) =>
             {
+                if (menu.Visible) { CloseMenu(); return; }
                 if (e.Button != MouseButtons.Left) return;
                 dragging = true; dragMoved = false;
                 dragStartX = Cursor.Position.X; dragStartOffset = offset;
@@ -301,11 +316,23 @@ namespace BatLook
                 bool wasDrag = dragging && dragMoved;
                 dragging = false;
                 if (wasDrag) { Settings.SaveOffset(offset); return; }
-                UpdateInfo(); menu.Show(Cursor.Position);
+                if ((DateTime.Now - lastMenuClose).TotalMilliseconds < 400) return; // this click just closed the menu
+                ShowMenu();
             };
 
-            timer.Interval = 1000;
+            timer.Interval = 500;
             timer.Tick += (s, e) => Tick();
+
+            // the widget never takes focus, so the menu can't see outside clicks by itself — watch the mouse while it's open
+            menuWatch.Interval = 40;
+            menuWatch.Tick += (s, e) =>
+            {
+                if (!menu.Visible) { menuWatch.Stop(); return; }
+                bool down = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x04) & 0x8000) != 0;
+                if (down && !menu.Bounds.Contains(Cursor.Position)) CloseMenu();
+                else if ((Native.GetAsyncKeyState(0x1B) & 0x8000) != 0) CloseMenu();
+            };
+            menu.Closed += (s, e) => { lastMenuClose = DateTime.Now; menuWatch.Stop(); };
 
             MouseReader.Changed += () =>
             {
@@ -340,6 +367,31 @@ namespace BatLook
             Redraw(true);
             timer.Start();
             MouseReader.Start();
+
+            // react instantly when the active window changes (Start menu, alt-tab, games) instead of waiting for the timer
+            fgProc = (hook, ev, hwnd, idObj, idChild, thread, time) => { try { BeginInvoke((Action)Tick); } catch { } };
+            fgHook = Native.SetWinEventHook(3 /*EVENT_SYSTEM_FOREGROUND*/, 3, IntPtr.Zero, fgProc, 0, 0, 0 /*OUTOFCONTEXT*/);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (fgHook != IntPtr.Zero) Native.UnhookWinEvent(fgHook);
+            base.OnFormClosed(e);
+        }
+
+        void ShowMenu()
+        {
+            UpdateInfo();
+            menu.Show(Cursor.Position);
+            try { Native.SetForegroundWindow(menu.Handle); } catch { }
+            menuWatch.Start();
+        }
+
+        void CloseMenu()
+        {
+            menu.Close();
+            lastMenuClose = DateTime.Now;
+            menuWatch.Stop();
         }
 
         void Uninstall()
@@ -384,14 +436,40 @@ namespace BatLook
             }
         }
 
+        static readonly string[] ShellClasses = {
+            "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow",
+            "XamlExplorerHostIslandWindow", "ForegroundStaging", "MultitaskingViewFrame", "TaskListThumbnailWnd",
+            "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland", "Xaml_WindowedPopupClass" };
+        static readonly string[] ShellProcesses = {
+            "explorer", "startmenuexperiencehost", "searchhost", "searchapp", "shellexperiencehost", "shellhost", "textinputhost" };
+
         bool ForegroundIsFullscreen()
         {
+            // Windows' own answer first: a Direct3D game in exclusive fullscreen
+            int quns;
+            if (Native.SHQueryUserNotificationState(out quns) == 0 && quns == 3 /*QUNS_RUNNING_D3D_FULL_SCREEN*/) return true;
+
             IntPtr fg = Native.GetForegroundWindow();
             if (fg == IntPtr.Zero || fg == Handle) return false;
-            var sb = new StringBuilder(64);
-            Native.GetClassName(fg, sb, 64);
-            string cls = sb.ToString();
-            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return false;
+            if (menu.IsHandleCreated && fg == menu.Handle) return false;
+            if (!Native.IsWindowVisible(fg)) return false;
+
+            // the Start menu and other shell surfaces stay "foreground" but cloaked (invisible) after closing by mouse
+            int cloaked;
+            if (Native.DwmGetWindowAttribute(fg, 14 /*DWMWA_CLOAKED*/, out cloaked, 4) == 0 && cloaked != 0) return false;
+
+            var sb = new StringBuilder(128);
+            Native.GetClassName(fg, sb, 128);
+            if (Array.IndexOf(ShellClasses, sb.ToString()) >= 0) return false;
+
+            try
+            {
+                uint pid; Native.GetWindowThreadProcessId(fg, out pid);
+                using (var pr = System.Diagnostics.Process.GetProcessById((int)pid))
+                    if (Array.IndexOf(ShellProcesses, pr.ProcessName.ToLowerInvariant()) >= 0) return false;
+            }
+            catch { }
+
             Native.RECT r;
             if (!Native.GetWindowRect(fg, out r)) return false;
             Rectangle b = Screen.PrimaryScreen.Bounds;
