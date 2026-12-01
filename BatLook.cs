@@ -75,6 +75,19 @@ namespace BatLook
         [DllImport("setupapi.dll", SetLastError = true)] public static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr devInfo, ref Guid g, int idx, ref SP_DEVICE_INTERFACE_DATA d);
         [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA d, IntPtr detail, int size, out int req, IntPtr devInfo);
         [DllImport("setupapi.dll")] public static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        [DllImport("setupapi.dll", EntryPoint = "SetupDiGetClassDevsW", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern IntPtr SetupDiGetClassDevsEnum(IntPtr classGuid, string enumerator, IntPtr hwnd, int flags);
+        [StructLayout(LayoutKind.Sequential)] public struct SP_DEVINFO_DATA { public int cbSize; public Guid ClassGuid; public int DevInst; public IntPtr Reserved; }
+        [StructLayout(LayoutKind.Sequential)] public struct DEVPROPKEY
+        {
+            public Guid fmtid; public uint pid;
+            public DEVPROPKEY(string guid, uint p) { fmtid = new Guid(guid); pid = p; }
+        }
+        [DllImport("setupapi.dll", SetLastError = true)] public static extern bool SetupDiEnumDeviceInfo(IntPtr set, int idx, ref SP_DEVINFO_DATA d);
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool SetupDiGetDevicePropertyW(IntPtr set, ref SP_DEVINFO_DATA d, ref DEVPROPKEY key, out uint type, byte[] buf, int size, out int required, int flags);
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool SetupDiGetDeviceInstanceId(IntPtr set, ref SP_DEVINFO_DATA d, StringBuilder id, int size, out int required);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool ReadFile(SafeFileHandle h, byte[] buf, int len, out int read, IntPtr ov);
         [StructLayout(LayoutKind.Sequential)] public struct HIDD_ATTRIBUTES { public int Size; public ushort VendorID; public ushort ProductID; public ushort VersionNumber; }
@@ -259,8 +272,10 @@ charging_mask = 02
         public volatile bool Connected = false;
         public DateTime LastUpdate = DateTime.MinValue;
 
+        public bool HideWhenDisconnected = false;   // Bluetooth: paired-but-off devices stay hidden
+
         // shown on the widget only once we have ever heard from it
-        public bool Seen { get { return Connected || Percent >= 0; } }
+        public bool Seen { get { return Connected || (Percent >= 0 && !HideWhenDisconnected); } }
     }
 
     // Starts one listener per profile and keeps the current state of every device
@@ -297,6 +312,60 @@ charging_mask = 02
             {
                 var dev = d;
                 var t = new Thread(() => Loop(dev)); t.IsBackground = true; t.Start();
+            }
+            var bt = new Thread(BluetoothLoop); bt.IsBackground = true; bt.Start();
+        }
+
+        static void BluetoothLoop()
+        {
+            Thread.Sleep(1500);
+            bool logged = false;
+            while (true)
+            {
+                try
+                {
+                    var found = Bluetooth.Scan();
+                    if (!logged)
+                    {
+                        logged = true;
+                        var names = new List<string>();
+                        foreach (var f in found) names.Add(f.Name + " " + f.Percent + "%" + (f.Connected ? "" : " (off)"));
+                        Dbg.Log("bluetooth: " + (names.Count == 0 ? "no devices with battery" : string.Join(", ", names.ToArray())));
+                    }
+                    bool changed = false;
+                    var seenIds = new List<string>();
+                    foreach (var f in found)
+                    {
+                        string id = "bt-" + (f.Address.Length > 0 ? f.Address.ToLowerInvariant() : f.Name.ToLowerInvariant());
+                        seenIds.Add(id);
+                        DeviceState d;
+                        lock (All) d = All.Find(x => x.P.Id == id);
+                        if (d == null)
+                        {
+                            d = new DeviceState
+                            {
+                                P = new Profile { Id = id, Name = f.Name, Type = Bluetooth.GuessType(f.Name), Protocol = "bluetooth" },
+                                HideWhenDisconnected = true
+                            };
+                            lock (All) All.Add(d);
+                            changed = true;
+                        }
+                        if (d.P.Name != f.Name) { d.P.Name = f.Name; changed = true; }
+                        if (d.Percent != f.Percent || d.Connected != f.Connected)
+                        {
+                            d.Percent = f.Percent; d.Connected = f.Connected; d.Charging = false;
+                            d.LastUpdate = DateTime.Now;
+                            changed = true;
+                        }
+                    }
+                    // devices that vanished (unpaired / radio off)
+                    lock (All)
+                        foreach (var d in All)
+                            if (d.P.Protocol == "bluetooth" && d.Connected && !seenIds.Contains(d.P.Id)) { d.Connected = false; changed = true; }
+                    if (changed) Fire();
+                }
+                catch (Exception ex) { Dbg.Log("bluetooth: " + ex.Message); }
+                Thread.Sleep(30000);
             }
         }
 
@@ -477,6 +546,113 @@ charging_mask = 02
         }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Bluetooth: Windows itself reads the battery of most Bluetooth devices (standard Battery
+    // Service on BLE, HFP battery reports on classic headsets) and stores it as a device property.
+    // We just read that property - no profiles, no analysis needed.
+    // ---------------------------------------------------------------------------------------------
+    static class Bluetooth
+    {
+        static Native.DEVPROPKEY KeyBattery = new Native.DEVPROPKEY("104EA319-6EE2-4701-BD47-8DDBF425BBE5", 2);    // byte, percent
+        static Native.DEVPROPKEY KeyConnected = new Native.DEVPROPKEY("83DA6326-97A6-4088-9453-A1923F573B29", 15); // boolean
+        static Native.DEVPROPKEY KeyFriendly = new Native.DEVPROPKEY("A45C254E-DF1C-4EFD-8020-67D146A850E0", 14);  // string
+        static Native.DEVPROPKEY KeyDesc = new Native.DEVPROPKEY("A45C254E-DF1C-4EFD-8020-67D146A850E0", 2);       // string
+
+        public class Found
+        {
+            public string Address = "", Name = "";
+            public int Percent = -1;
+            public bool Connected = true, HasConnectedFlag = false, NameFromDeviceNode = false;
+        }
+
+        static readonly Regex AddrRx = new Regex("(?<![-0-9A-F])[0-9A-F]{12}(?![0-9A-F])", RegexOptions.IgnoreCase);
+
+        public static List<Found> Scan()
+        {
+            var byKey = new Dictionary<string, Found>();
+            foreach (string enumerator in new[] { "BTHENUM", "BTHLE", "BTHLEDEVICE" })
+            {
+                IntPtr set = Native.SetupDiGetClassDevsEnum(IntPtr.Zero, enumerator, IntPtr.Zero, 0x2 /*PRESENT*/ | 0x4 /*ALLCLASSES*/);
+                if (set == IntPtr.Zero || set == new IntPtr(-1)) continue;
+                try
+                {
+                    for (int i = 0; ; i++)
+                    {
+                        var d = new Native.SP_DEVINFO_DATA(); d.cbSize = Marshal.SizeOf(d);
+                        if (!Native.SetupDiEnumDeviceInfo(set, i, ref d)) break;
+
+                        string id = InstanceId(set, ref d);
+                        var mAll = AddrRx.Matches(id);
+                        string addr = mAll.Count > 0 ? mAll[mAll.Count - 1].Value.ToUpperInvariant() : "";
+
+                        byte[] bat = Prop(set, ref d, KeyBattery);
+                        byte[] con = Prop(set, ref d, KeyConnected);
+                        string name = PropString(set, ref d, KeyFriendly);
+                        if (name.Length == 0) name = PropString(set, ref d, KeyDesc);
+
+                        string key = addr.Length > 0 ? addr : name;
+                        if (key.Length == 0) continue;
+                        Found f;
+                        if (!byKey.TryGetValue(key, out f)) { f = new Found { Address = addr }; byKey[key] = f; }
+
+                        bool deviceNode = id.StartsWith(@"BTHENUM\DEV_", StringComparison.OrdinalIgnoreCase) ||
+                                          id.StartsWith(@"BTHLE\DEV_", StringComparison.OrdinalIgnoreCase);
+                        if (name.Length > 0 && (f.Name.Length == 0 || (deviceNode && !f.NameFromDeviceNode)))
+                        {
+                            f.Name = name;
+                            f.NameFromDeviceNode = deviceNode;
+                        }
+                        if (bat != null && bat.Length >= 1 && bat[0] <= 100) f.Percent = Math.Max(f.Percent, bat[0]);
+                        if (con != null && con.Length >= 1)
+                        {
+                            if (!f.HasConnectedFlag) { f.HasConnectedFlag = true; f.Connected = false; }
+                            if (con[0] != 0) f.Connected = true;
+                        }
+                    }
+                }
+                finally { Native.SetupDiDestroyDeviceInfoList(set); }
+            }
+            var result = new List<Found>();
+            foreach (var f in byKey.Values) if (f.Percent >= 0 && f.Name.Length > 0) result.Add(f);
+            return result;
+        }
+
+        static string InstanceId(IntPtr set, ref Native.SP_DEVINFO_DATA d)
+        {
+            var sb = new StringBuilder(512);
+            int req;
+            return Native.SetupDiGetDeviceInstanceId(set, ref d, sb, sb.Capacity, out req) ? sb.ToString() : "";
+        }
+
+        static byte[] Prop(IntPtr set, ref Native.SP_DEVINFO_DATA d, Native.DEVPROPKEY key)
+        {
+            uint type; int req;
+            var buf = new byte[512];
+            if (!Native.SetupDiGetDevicePropertyW(set, ref d, ref key, out type, buf, buf.Length, out req, 0)) return null;
+            var r = new byte[Math.Min(req, buf.Length)];
+            Array.Copy(buf, r, r.Length);
+            return r;
+        }
+
+        static string PropString(IntPtr set, ref Native.SP_DEVINFO_DATA d, Native.DEVPROPKEY key)
+        {
+            var b = Prop(set, ref d, key);
+            return b == null ? "" : Encoding.Unicode.GetString(b).TrimEnd('\0').Trim();
+        }
+
+        // best guess of the icon from the device name
+        public static string GuessType(string name)
+        {
+            string n = name.ToLowerInvariant();
+            Func<string[], bool> any = words => { foreach (var w in words) if (n.Contains(w)) return true; return false; };
+            if (any(new[] { "mouse", "мыш", "trackball", "mx master", "mx anywhere" })) return "mouse";
+            if (any(new[] { "keyboard", "keys", "клавиат", "keychron", "k380", "mx keys" })) return "keyboard";
+            if (any(new[] { "controller", "gamepad", "xbox", "dualsense", "dualshock", "joy-con", "pro controller", "геймпад" })) return "gamepad";
+            if (any(new[] { "head", "buds", "earbud", "airpods", "pods", "wh-", "wf-", "jbl", "audio", "наушник", "гарнитур", "speaker", "колонк", "bose", "sony", "beats", "hyperx", "arctis" })) return "headset";
+            return "other";
+        }
+    }
+
     static class Settings
     {
         static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BatLook"); } }
@@ -626,7 +802,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.5.0";
+        public const string Current = "1.6.0";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "devices.ini", "build.bat", "uninstall.bat" };
 
