@@ -109,6 +109,12 @@ namespace BatLook
             public ushort NumberFeatureButtonCaps; public ushort NumberFeatureValueCaps; public ushort NumberFeatureDataIndices;
         }
         [DllImport("hid.dll")] public static extern int HidP_GetCaps(IntPtr pd, ref HIDP_CAPS caps);
+        [DllImport("hid.dll")] public static extern int HidP_GetButtonCaps(int type, IntPtr caps, ref ushort len, IntPtr pd);
+        [DllImport("hid.dll")] public static extern int HidP_GetValueCaps(int type, IntPtr caps, ref ushort len, IntPtr pd);
+        [DllImport("hid.dll", SetLastError = true)] public static extern bool HidD_GetFeature(SafeFileHandle h, byte[] buf, int len);
+        [DllImport("hid.dll", SetLastError = true)] public static extern bool HidD_SetFeature(SafeFileHandle h, byte[] buf, int len);
+        [DllImport("hid.dll", SetLastError = true)] public static extern bool HidD_SetOutputReport(SafeFileHandle h, byte[] buf, int len);
+        [DllImport("hid.dll", SetLastError = true)] public static extern bool HidD_GetInputReport(SafeFileHandle h, byte[] buf, int len);
     }
 
     // Listens to the Attack Shark dongle. The dongle pushes reports: 03 55 40 <state> <percent>
@@ -480,7 +486,8 @@ charging_mask = 02
     {
         public string Path = "", Product = "", Manufacturer = "";
         public ushort Vid, Pid;
-        public int UsagePage, Usage, InLen;
+        public int UsagePage, Usage, InLen, OutLen, FeatLen;
+        public List<int> FeatureIds = new List<int>();
 
         public string Iface
         {
@@ -495,6 +502,29 @@ charging_mask = 02
     static class Hid
     {
         static string Str(byte[] b) { return Encoding.Unicode.GetString(b).TrimEnd('\0').Trim(); }
+
+        // report IDs used by one report type (0 input, 1 output, 2 feature); HIDP_*_CAPS are 72 bytes, ReportID at offset 2
+        public static List<int> ReportIds(IntPtr pd, int type, int nButton, int nValue)
+        {
+            var ids = new List<int>();
+            Action<int, bool> read = (count, buttons) =>
+            {
+                if (count <= 0) return;
+                ushort n = (ushort)count;
+                IntPtr m = Marshal.AllocHGlobal(count * 72);
+                try
+                {
+                    int st = buttons ? Native.HidP_GetButtonCaps(type, m, ref n, pd) : Native.HidP_GetValueCaps(type, m, ref n, pd);
+                    if (st == 0x00110000)
+                        for (int i = 0; i < n; i++) { int id = Marshal.ReadByte(m, i * 72 + 2); if (!ids.Contains(id)) ids.Add(id); }
+                }
+                finally { Marshal.FreeHGlobal(m); }
+            };
+            read(nButton, true);
+            read(nValue, false);
+            ids.Sort();
+            return ids;
+        }
 
         public static List<HidInfo> Enumerate()
         {
@@ -535,8 +565,10 @@ charging_mask = 02
                         {
                             var c = new Native.HIDP_CAPS();
                             Native.HidP_GetCaps(pd, ref c);
-                            Native.HidD_FreePreparsedData(pd);
                             info.UsagePage = c.UsagePage; info.Usage = c.Usage; info.InLen = c.InputReportByteLength;
+                            info.OutLen = c.OutputReportByteLength; info.FeatLen = c.FeatureReportByteLength;
+                            info.FeatureIds = ReportIds(pd, 2, c.NumberFeatureButtonCaps, c.NumberFeatureValueCaps);
+                            Native.HidD_FreePreparsedData(pd);
                         }
                         result.Add(info);
                     }
@@ -853,7 +885,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.8.0";
+        public const string Current = "1.9.0";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "devices.ini", "build.bat", "uninstall.bat" };
 
@@ -956,6 +988,7 @@ charging_mask = 02
         WizardForm wizard;
         readonly Notifier notifier = new Notifier();
         HistoryForm historyForm;
+        InspectorForm inspectorForm;
         readonly System.Windows.Forms.Timer histTimer = new System.Windows.Forms.Timer();
         public static bool OfferWizard = false;
         readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("Запускать вместе с Windows");
@@ -1037,9 +1070,20 @@ charging_mask = 02
             histTimer.Interval = 5 * 60 * 1000;
             histTimer.Tick += (s, e) => History.Record(false);
 
+            var devMenu = new ToolStripMenuItem("Для разработчиков");
+            var inspItem = new ToolStripMenuItem("Просмотр сообщений устройств…");
+            inspItem.Click += (s, e) =>
+            {
+                if (inspectorForm == null || inspectorForm.IsDisposed) { inspectorForm = new InspectorForm(); inspectorForm.Show(); }
+                else inspectorForm.Activate();
+            };
+            var dataItem = new ToolStripMenuItem("Открыть папку данных");
+            dataItem.Click += (s, e) => { try { Directory.CreateDirectory(Settings.DataDir); Process.Start("explorer.exe", "\"" + Settings.DataDir + "\""); } catch { } };
+            devMenu.DropDownItems.AddRange(new ToolStripItem[] { inspItem, dataItem });
+
             var wizardItem = new ToolStripMenuItem("Найти новое устройство…");
             wizardItem.Click += (s, e) => OpenWizard();
-            menu.Items.AddRange(new ToolStripItem[] { updateItem, historyItem, wizardItem, notifyMenu, new ToolStripSeparator(), autoItem, resetItem, checkItem,
+            menu.Items.AddRange(new ToolStripItem[] { updateItem, historyItem, wizardItem, notifyMenu, devMenu, new ToolStripSeparator(), autoItem, resetItem, checkItem,
                 new ToolStripSeparator(), exitItem, uninstallItem });
 
             onUpdateChanged = () => Ui(() => Redraw(true));
@@ -1843,6 +1887,34 @@ charging_mask = 02
             }
         }
 
+        // all HID devices that have at least one readable input channel, grouped by VID:PID
+        public static List<DevGroup> Scan()
+        {
+            var map = new Dictionary<string, DevGroup>();
+            var order = new List<DevGroup>();
+            foreach (var h in Hid.Enumerate())
+            {
+                if ((h.InLen <= 0 && h.FeatLen <= 0) || h.Vid == 0) continue;
+                string k = h.Vid.ToString("X4") + ":" + h.Pid.ToString("X4");
+                DevGroup g;
+                if (!map.TryGetValue(k, out g))
+                {
+                    g = new DevGroup { Vid = h.Vid, Pid = h.Pid };
+                    map[k] = g; order.Add(g);
+                }
+                g.Cols.Add(h);
+                if (g.Product.Length == 0 && h.Product.Length > 0) g.Product = h.Product;
+                if (g.Manufacturer.Length == 0 && h.Manufacturer.Length > 0) g.Manufacturer = h.Manufacturer;
+            }
+            foreach (var g in order)
+            {
+                var gg = g;
+                lock (Devices.All) g.Known = Devices.All.Exists(d => d.P.Vid == gg.Vid && d.P.Pid == gg.Pid);
+            }
+            order.Sort((a, b) => a.Known != b.Known ? a.Known.CompareTo(b.Known) : string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase));
+            return order;
+        }
+
         public override string ToString()
         {
             return Title + "   (" + Vid.ToString("X4") + ":" + Pid.ToString("X4") + ", каналов: " + Cols.Count + ")" + (Known ? "   — уже поддерживается" : "");
@@ -2013,29 +2085,7 @@ charging_mask = 02
         void LoadDevices()
         {
             devList.Items.Clear();
-            var map = new Dictionary<string, DevGroup>();
-            var order = new List<DevGroup>();
-            foreach (var h in Hid.Enumerate())
-            {
-                if (h.InLen <= 0 || h.Vid == 0) continue;
-                string k = h.Vid.ToString("X4") + ":" + h.Pid.ToString("X4");
-                DevGroup g;
-                if (!map.TryGetValue(k, out g))
-                {
-                    g = new DevGroup { Vid = h.Vid, Pid = h.Pid };
-                    map[k] = g; order.Add(g);
-                }
-                g.Cols.Add(h);
-                if (g.Product.Length == 0 && h.Product.Length > 0) g.Product = h.Product;
-                if (g.Manufacturer.Length == 0 && h.Manufacturer.Length > 0) g.Manufacturer = h.Manufacturer;
-            }
-            foreach (var g in order)
-            {
-                var gg = g;
-                lock (Devices.All) g.Known = Devices.All.Exists(d => d.P.Vid == gg.Vid && d.P.Pid == gg.Pid);
-            }
-            order.Sort((a, b) => a.Known != b.Known ? a.Known.CompareTo(b.Known) : string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase));
-            devList.Items.AddRange(order.ToArray());
+            devList.Items.AddRange(DevGroup.Scan().ToArray());
         }
 
         void GoNext()
@@ -2639,6 +2689,192 @@ charging_mask = 02
             if (h < 1) return (int)Math.Round(h * 60) + " мин";
             if (h < 48) return Math.Round(h, 1).ToString("0.#") + " ч";
             return Math.Round(h / 24, 1).ToString("0.#") + " дн";
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Developer tool: live view of everything a HID device sends (+ reading feature reports).
+    // Read-only: GET requests only, nothing is written to the device.
+    // ---------------------------------------------------------------------------------------------
+    class InspectorForm : Form
+    {
+        readonly ListBox devList = new ListBox();
+        readonly TextBox outBox = new TextBox();
+        readonly Button startBtn = new Button(), clearBtn = new Button(), copyBtn = new Button(), saveBtn = new Button(),
+                        featBtn = new Button(), refreshBtn = new Button();
+        readonly CheckBox dedupe = new CheckBox();
+        readonly Label status = new Label();
+        readonly System.Windows.Forms.Timer pump = new System.Windows.Forms.Timer();
+        Recorder rec;
+        DevGroup cur;
+        int shown = 0;
+        readonly Dictionary<int, string> lastPerChannel = new Dictionary<int, string>();
+
+        public InspectorForm()
+        {
+            Text = "BatLook — просмотр сообщений устройств";
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Font = new Font("Segoe UI", 9.75f);
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(1000, 600);
+            MinimumSize = new Size(760, 420);
+
+            devList.SetBounds(12, 12, 330, 540);
+            devList.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left;
+            devList.HorizontalScrollbar = true;
+            devList.DoubleClick += (s, e) => StartStop();
+
+            refreshBtn.Text = "Обновить список";
+            refreshBtn.SetBounds(12, 558, 330, 30);
+            refreshBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            refreshBtn.Click += (s, e) => LoadDevices();
+
+            int x = 354;
+            foreach (var b in new[] { startBtn, featBtn, clearBtn, copyBtn, saveBtn })
+            {
+                b.SetBounds(x, 12, b == featBtn ? 190 : 120, 30);
+                x += b.Width + 8;
+                Controls.Add(b);
+            }
+            startBtn.Text = "Слушать"; startBtn.Click += (s, e) => StartStop();
+            featBtn.Text = "Прочитать feature-отчёты"; featBtn.Click += (s, e) => ReadFeatures();
+            clearBtn.Text = "Очистить"; clearBtn.Click += (s, e) => { outBox.Clear(); lastPerChannel.Clear(); };
+            copyBtn.Text = "Копировать"; copyBtn.Click += (s, e) => { if (outBox.TextLength > 0) Clipboard.SetText(outBox.Text); };
+            saveBtn.Text = "Сохранить…"; saveBtn.Click += (s, e) => Save();
+
+            dedupe.Text = "Скрывать повторы";
+            dedupe.Checked = true;
+            dedupe.AutoSize = true;
+            dedupe.Location = new Point(354, 50);
+            dedupe.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+
+            outBox.Multiline = true;
+            outBox.ReadOnly = true;
+            outBox.ScrollBars = ScrollBars.Both;
+            outBox.WordWrap = false;
+            outBox.Font = new Font("Consolas", 9.5f);
+            outBox.BackColor = Color.FromArgb(250, 250, 250);
+            outBox.SetBounds(354, 78, 634, 474);
+            outBox.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+            status.SetBounds(354, 562, 634, 24);
+            status.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            status.ForeColor = Color.DimGray;
+            status.Text = "Выберите устройство и нажмите «Слушать». Окно только читает данные и ничего не отправляет устройству.";
+
+            Controls.AddRange(new Control[] { devList, refreshBtn, dedupe, outBox, status });
+
+            pump.Interval = 200;
+            pump.Tick += (s, e) => Pump();
+            pump.Start();
+            LoadDevices();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            pump.Stop();
+            if (rec != null) rec.Stop();
+            base.OnFormClosed(e);
+        }
+
+        void LoadDevices()
+        {
+            devList.Items.Clear();
+            devList.Items.AddRange(DevGroup.Scan().ToArray());
+        }
+
+        void Append(string line)
+        {
+            if (outBox.TextLength > 400000) outBox.Text = outBox.Text.Substring(outBox.TextLength - 200000);
+            outBox.AppendText(line + "\r\n");
+        }
+
+        void StartStop()
+        {
+            if (rec != null)
+            {
+                rec.Stop(); rec = null;
+                startBtn.Text = "Слушать";
+                Append("— остановлено —");
+                return;
+            }
+            cur = devList.SelectedItem as DevGroup;
+            if (cur == null) { status.Text = "Сначала выберите устройство в списке слева."; return; }
+            rec = new Recorder(cur.Cols);
+            rec.Start();
+            shown = 0;
+            lastPerChannel.Clear();
+            Append("— " + cur + " —");
+            for (int i = 0; i < cur.Cols.Count; i++)
+            {
+                var c = cur.Cols[i];
+                Append(string.Format("  канал {0}: page {1:X4} usage {2:X4}  in {3}  feat {4}  {5}", i, c.UsagePage, c.Usage, c.InLen, c.FeatLen, c.Iface));
+            }
+            if (rec.Opened == 0)
+            {
+                Append("  Windows не даёт читать ни один канал (так бывает с обычными мышами/клавиатурами).");
+                rec.Stop(); rec = null;
+                return;
+            }
+            Append("  открыто каналов: " + rec.Opened + ". Ждём сообщения…");
+            startBtn.Text = "Стоп";
+        }
+
+        void Pump()
+        {
+            if (rec == null) return;
+            var all = rec.Snapshot();
+            for (; shown < all.Count; shown++)
+            {
+                var r = all[shown];
+                string hex = Hex(r.D);
+                string prev;
+                if (dedupe.Checked && lastPerChannel.TryGetValue(r.Src, out prev) && prev == hex) continue;
+                lastPerChannel[r.Src] = hex;
+                Append(r.T.ToString("HH:mm:ss.fff") + "  кан." + r.Src + "  " + hex);
+            }
+            status.Text = "Сообщений получено: " + all.Count;
+        }
+
+        void ReadFeatures()
+        {
+            var g = devList.SelectedItem as DevGroup;
+            if (g == null) { status.Text = "Сначала выберите устройство в списке слева."; return; }
+            Append("— feature-отчёты: " + g + " —");
+            for (int i = 0; i < g.Cols.Count; i++)
+            {
+                var c = g.Cols[i];
+                if (c.FeatLen <= 0) continue;
+                using (var h = Native.CreateFile(c.Path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                {
+                    if (h.IsInvalid) { Append("  канал " + i + ": нельзя открыть"); continue; }
+                    var ids = c.FeatureIds.Count > 0 ? c.FeatureIds : new List<int> { 0 };
+                    foreach (int id in ids)
+                    {
+                        var buf = new byte[c.FeatLen];
+                        buf[0] = (byte)id;
+                        if (Native.HidD_GetFeature(h, buf, buf.Length)) Append("  канал " + i + "  id " + id.ToString("X2") + ":  " + Hex(buf));
+                        else Append("  канал " + i + "  id " + id.ToString("X2") + ":  ошибка " + Marshal.GetLastWin32Error());
+                    }
+                }
+            }
+        }
+
+        void Save()
+        {
+            using (var dlg = new SaveFileDialog { Filter = "Текст (*.txt)|*.txt", FileName = "batlook_hid_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt" })
+                if (dlg.ShowDialog(this) == DialogResult.OK) File.WriteAllText(dlg.FileName, outBox.Text, Encoding.UTF8);
+        }
+
+        static string Hex(byte[] d)
+        {
+            int last = d.Length - 1;
+            while (last > 0 && d[last] == 0) last--;
+            var sb = new StringBuilder();
+            for (int i = 0; i <= last; i++) { if (i > 0) sb.Append(' '); sb.Append(d[i].ToString("X2")); }
+            if (last < d.Length - 1) sb.Append("  (+" + (d.Length - 1 - last) + " нулей)");
+            return sb.ToString();
         }
     }
 
