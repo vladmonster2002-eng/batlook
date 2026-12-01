@@ -48,6 +48,7 @@ namespace BatLook
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
         [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
         [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
         [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetParent(IntPtr child, IntPtr parent);
@@ -730,6 +731,56 @@ charging_mask = 02
             catch { }
         }
 
+        // simple key=value settings (settings.ini)
+        static Dictionary<string, string> kv;
+        static string KvFile { get { return Path.Combine(Dir, "settings.ini"); } }
+
+        static Dictionary<string, string> Kv
+        {
+            get
+            {
+                if (kv != null) return kv;
+                kv = new Dictionary<string, string>();
+                try
+                {
+                    if (File.Exists(KvFile))
+                        foreach (string line in File.ReadAllLines(KvFile))
+                        {
+                            int eq = line.IndexOf('=');
+                            if (eq > 0) kv[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
+                        }
+                }
+                catch { }
+                return kv;
+            }
+        }
+
+        public static string Get(string key, string def)
+        {
+            lock (KvLock) { string v; return Kv.TryGetValue(key, out v) ? v : def; }
+        }
+
+        public static void Set(string key, string value)
+        {
+            lock (KvLock)
+            {
+                Kv[key] = value;
+                try
+                {
+                    Directory.CreateDirectory(Dir);
+                    var lines = new List<string>();
+                    foreach (var p in Kv) lines.Add(p.Key + "=" + p.Value);
+                    File.WriteAllLines(KvFile, lines.ToArray());
+                }
+                catch { }
+            }
+        }
+
+        static readonly object KvLock = new object();
+        public static bool GetBool(string key, bool def) { return Get(key, def ? "1" : "0") == "1"; }
+        public static void SetBool(string key, bool v) { Set(key, v ? "1" : "0"); }
+        public static int GetInt(string key, int def) { int v; return int.TryParse(Get(key, def.ToString()), out v) ? v : def; }
+
         public static bool Autostart
         {
             get
@@ -802,7 +853,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.6.0";
+        public const string Current = "1.7.0";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "devices.ini", "build.bat", "uninstall.bat" };
 
@@ -903,6 +954,7 @@ charging_mask = 02
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly List<ToolStripItem> deviceItems = new List<ToolStripItem>();
         WizardForm wizard;
+        readonly Notifier notifier = new Notifier();
         public static bool OfferWizard = false;
         readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("Запускать вместе с Windows");
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
@@ -956,9 +1008,27 @@ charging_mask = 02
                 else if (Updater.Available == null) MessageBox.Show("У вас последняя версия (" + Updater.Current + ").", "BatLook");
                 else ShowMenu();
             }));
+            var notifyMenu = new ToolStripMenuItem("Уведомления");
+            Func<string, string, bool, ToolStripMenuItem> opt = (text, key, def) =>
+            {
+                var it = new ToolStripMenuItem(text) { Checked = Settings.GetBool(key, def), CheckOnClick = true };
+                it.CheckedChanged += (s2, e2) => Settings.SetBool(key, it.Checked);
+                return it;
+            };
+            var testItem = new ToolStripMenuItem("Показать пример");
+            testItem.Click += (s, e) => notifier.Show("Attack Shark X11", "Мало заряда: осталось " + Notifier.LowLevel + "%", Color.FromArgb(240, 160, 40));
+            notifyMenu.DropDownItems.AddRange(new ToolStripItem[] {
+                opt("Мало заряда (" + Notifier.LowLevel + "%)", "notify_low", true),
+                opt("Критически мало (" + Notifier.CritLevel + "%)", "notify_critical", true),
+                opt("Зарядка завершена", "notify_full", true),
+                opt("Подключение и отключение", "notify_connect", false),
+                new ToolStripSeparator(), testItem });
+            notifier.Suppressed = () => hiddenForFullscreen;
+            notifier.Light = () => light;
+
             var wizardItem = new ToolStripMenuItem("Найти новое устройство…");
             wizardItem.Click += (s, e) => OpenWizard();
-            menu.Items.AddRange(new ToolStripItem[] { updateItem, wizardItem, new ToolStripSeparator(), autoItem, resetItem, checkItem,
+            menu.Items.AddRange(new ToolStripItem[] { updateItem, wizardItem, notifyMenu, new ToolStripSeparator(), autoItem, resetItem, checkItem,
                 new ToolStripSeparator(), exitItem, uninstallItem });
 
             onUpdateChanged = () => Ui(() => Redraw(true));
@@ -1014,6 +1084,7 @@ charging_mask = 02
                     if (IsHandleCreated) BeginInvoke((Action)(() =>
                     {
                         Settings.SaveValues(Devices.All);
+                        notifier.Check();
                         Redraw(true);
                     }));
                 }
@@ -1176,7 +1247,7 @@ charging_mask = 02
 
             bool fs = ForegroundIsFullscreen();
             if (fs && !hiddenForFullscreen) { Native.ShowWindow(Handle, 0); hiddenForFullscreen = true; }
-            else if (!fs && hiddenForFullscreen) { Native.ShowWindow(Handle, 4); hiddenForFullscreen = false; lastKey = ""; }
+            else if (!fs && hiddenForFullscreen) { Native.ShowWindow(Handle, 4); hiddenForFullscreen = false; lastKey = ""; notifier.FlushPending(); }
 
             if (!hiddenForFullscreen)
             {
@@ -2152,6 +2223,171 @@ charging_mask = 02
             string url = "https://github.com/vladmonster2002-eng/batlook/issues/new?title=" +
                          Uri.EscapeDataString("Профиль устройства: " + nameBox.Text.Trim()) + "&body=" + Uri.EscapeDataString(sb.ToString());
             try { Process.Start(url); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "BatLook"); }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Notifications: low / critical battery, charging finished, connected / disconnected.
+    // Own small popup above the taskbar (no tray icon or toast registration needed).
+    // ---------------------------------------------------------------------------------------------
+    class ToastForm : Form
+    {
+        static readonly List<ToastForm> open = new List<ToastForm>();
+        readonly string head, text;
+        readonly Color accent;
+        readonly bool light;
+        readonly System.Windows.Forms.Timer life = new System.Windows.Forms.Timer();
+
+        public ToastForm(string head, string text, Color accent, bool light)
+        {
+            this.head = head; this.text = text; this.accent = accent; this.light = light;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            DoubleBuffered = true;
+            BackColor = light ? Color.FromArgb(249, 249, 249) : Color.FromArgb(38, 38, 38);
+            float scale;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
+            Size = new Size((int)(340 * scale), (int)(78 * scale));
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int gap = (int)(10 * scale);
+            int stack = 0;
+            lock (open) foreach (var t in open) if (!t.IsDisposed) stack += t.Height + gap;
+            Location = new Point(wa.Right - Width - gap, wa.Bottom - Height - gap - stack);
+            try { Region = Region.FromHrgn(Native.CreateRoundRectRgn(0, 0, Width + 1, Height + 1, (int)(14 * scale), (int)(14 * scale))); } catch { }
+            Click += (s, e) => Close();
+            life.Interval = 7000;
+            life.Tick += (s, e) => { life.Stop(); Close(); };
+            lock (open) open.Add(this);
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x00000080 /*TOOLWINDOW*/ | 0x00000008 /*TOPMOST*/ | 0x08000000 /*NOACTIVATE*/;
+                return cp;
+            }
+        }
+
+        protected override void OnShown(EventArgs e) { base.OnShown(e); life.Start(); }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            lock (open) open.Remove(this);
+            life.Dispose();
+            base.OnFormClosed(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            float s = ScreenDpi() / 96f;
+            using (var br = new SolidBrush(accent)) g.FillRectangle(br, 0, 0, 5 * s, Height);
+            Color fg = light ? Color.FromArgb(25, 25, 25) : Color.FromArgb(240, 240, 240);
+            Color sub = light ? Color.FromArgb(90, 90, 90) : Color.FromArgb(185, 185, 185);
+            using (var f1 = new Font("Segoe UI Semibold", 11f))
+            using (var f2 = new Font("Segoe UI", 9.5f))
+            using (var b1 = new SolidBrush(fg))
+            using (var b2 = new SolidBrush(sub))
+            {
+                g.DrawString(head, f1, b1, new RectangleF(18 * s, 12 * s, Width - 30 * s, 24 * s));
+                g.DrawString(text, f2, b2, new RectangleF(18 * s, 38 * s, Width - 30 * s, Height - 42 * s));
+            }
+        }
+
+        static float ScreenDpi()
+        {
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) return g.DpiX;
+        }
+    }
+
+    class Notifier
+    {
+        class Track
+        {
+            public bool Known, LowSent, CritSent, FullSent, WasConnected;
+        }
+
+        readonly Dictionary<string, Track> tracks = new Dictionary<string, Track>();
+        readonly List<ToastForm> pending = new List<ToastForm>();
+        public Func<bool> Suppressed = () => false;   // true while a fullscreen app is active
+        public Func<bool> Light = () => false;
+
+        public static int LowLevel { get { return Settings.GetInt("notify_low_level", 20); } }
+        public static int CritLevel { get { return Settings.GetInt("notify_critical_level", 10); } }
+
+        static readonly Color Red = Color.FromArgb(232, 72, 60);
+        static readonly Color Amber = Color.FromArgb(240, 160, 40);
+        static readonly Color Green = Color.FromArgb(60, 190, 110);
+        static readonly Color Gray = Color.FromArgb(130, 130, 130);
+
+        // call on the UI thread whenever device states change
+        public void Check()
+        {
+            List<DeviceState> all;
+            lock (Devices.All) all = new List<DeviceState>(Devices.All);
+            foreach (var d in all)
+            {
+                Track t;
+                if (!tracks.TryGetValue(d.P.Id, out t)) { t = new Track(); tracks[d.P.Id] = t; }
+                int pct = d.Percent;
+                bool chg = d.Charging, con = d.Connected;
+
+                // connected / disconnected (not on the very first observation)
+                if (t.Known && con != t.WasConnected && Settings.GetBool("notify_connect", false))
+                    Show(d.P.Name, con ? "Подключено" : "Отключено", Gray);
+                t.WasConnected = con;
+                t.Known = true;
+                if (!con || pct < 0) continue;   // stale values from the last session don't count
+
+                if (chg)
+                {
+                    t.LowSent = false; t.CritSent = false;
+                    if (pct >= 100 && !t.FullSent)
+                    {
+                        t.FullSent = true;
+                        if (Settings.GetBool("notify_full", true)) Show(d.P.Name, "Заряжено полностью — можно отключать", Green);
+                    }
+                    continue;
+                }
+                t.FullSent = false;
+
+                if (pct <= CritLevel && !t.CritSent)
+                {
+                    t.CritSent = true; t.LowSent = true;
+                    if (Settings.GetBool("notify_critical", true)) Show(d.P.Name, "Критически мало заряда: " + pct + "%. Поставьте на зарядку.", Red);
+                }
+                else if (pct <= LowLevel && !t.LowSent)
+                {
+                    t.LowSent = true;
+                    if (Settings.GetBool("notify_low", true)) Show(d.P.Name, "Мало заряда: осталось " + pct + "%", Amber);
+                }
+                if (pct >= LowLevel + 5) t.LowSent = false;
+                if (pct >= CritLevel + 5) t.CritSent = false;
+            }
+            FlushPending();
+        }
+
+        public void Show(string head, string text, Color accent)
+        {
+            var f = new ToastForm(head, text, accent, Light());
+            if (Suppressed()) { pending.Add(f); return; }
+            f.Show();
+        }
+
+        // show what was held back during a fullscreen app
+        public void FlushPending()
+        {
+            if (pending.Count == 0 || Suppressed()) return;
+            foreach (var f in pending) if (!f.IsDisposed) f.Show();
+            pending.Clear();
         }
     }
 
