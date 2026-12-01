@@ -22,6 +22,7 @@ if errorlevel 2 (
 taskkill /im BatLook.exe /f >nul 2>&1
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v BatLook /f >nul 2>&1
 if exist "%APPDATA%\BatLook" rmdir /s /q "%APPDATA%\BatLook"
+if exist "%TEMP%\BatLookUpdate" rmdir /s /q "%TEMP%\BatLookUpdate"
 
 rem the folder can't delete itself while this script runs from it,
 rem so a tiny helper in TEMP finishes the job and then deletes itself

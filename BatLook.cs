@@ -6,7 +6,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -253,6 +255,106 @@ namespace BatLook
         }
     }
 
+    // Self-update from GitHub: compares version.txt, downloads the source, compiles it with the
+    // C# compiler that ships with Windows, swaps the exe and restarts.
+    static class Updater
+    {
+        public const string Current = "1.1.0";
+        const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
+        static readonly string[] Files = { "BatLook.cs", "build.bat", "uninstall.bat" };
+
+        public static volatile string Available;   // newer version on GitHub, or null
+        public static event Action Changed;
+
+        static string AppDir { get { return Path.GetDirectoryName(Application.ExecutablePath); } }
+        static string TempDir { get { return Path.Combine(Path.GetTempPath(), "BatLookUpdate"); } }
+
+        static WebClient Client()
+        {
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
+            var wc = new WebClient();
+            wc.Headers[HttpRequestHeader.CacheControl] = "no-cache";
+            wc.Headers[HttpRequestHeader.UserAgent] = "BatLook/" + Current;
+            return wc;
+        }
+
+        static byte[] Download(string file)
+        {
+            using (var wc = Client()) return wc.DownloadData(Raw + file + "?t=" + DateTime.UtcNow.Ticks);
+        }
+
+        // runs in background; onDone gets null on success or an error message
+        public static void CheckAsync(Action<string> onDone)
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string err = null;
+                try
+                {
+                    string v = Encoding.UTF8.GetString(Download("version.txt")).Trim().TrimStart('\uFEFF');
+                    Available = new Version(v) > new Version(Current) ? v : null;
+                }
+                catch (Exception ex) { err = ex.Message; }
+                var c = Changed; if (c != null) c();
+                if (onDone != null) onDone(err);
+            });
+        }
+
+        static string FindCsc()
+        {
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            string a = Path.Combine(win, @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+            string b = Path.Combine(win, @"Microsoft.NET\Framework\v4.0.30319\csc.exe");
+            return File.Exists(a) ? a : (File.Exists(b) ? b : null);
+        }
+
+        // blocking; returns null when the new version was started (caller must exit), otherwise an error text
+        public static string Apply()
+        {
+            try
+            {
+                string tmp = TempDir;
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                Directory.CreateDirectory(tmp);
+                foreach (string f in Files) File.WriteAllBytes(Path.Combine(tmp, f), Download(f));
+
+                string csc = FindCsc();
+                if (csc == null) return "Не найден компилятор C# (.NET Framework 4).";
+                string newExe = Path.Combine(tmp, "BatLook.exe");
+                var psi = new ProcessStartInfo(csc,
+                    "/nologo /target:winexe /optimize+ /codepage:65001 /out:\"" + newExe + "\" /r:System.Windows.Forms.dll /r:System.Drawing.dll \"" + Path.Combine(tmp, "BatLook.cs") + "\"");
+                psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
+                psi.WorkingDirectory = tmp;
+                using (var p = Process.Start(psi))
+                {
+                    string output = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit(120000)) return "Сборка не завершилась за 2 минуты.";
+                    if (p.ExitCode != 0 || !File.Exists(newExe))
+                        return "Ошибка сборки новой версии:\n\n" + (output.Length > 1500 ? output.Substring(0, 1500) : output);
+                }
+
+                // a running exe can't be overwritten, but it can be renamed
+                string exe = Application.ExecutablePath;
+                string old = Path.Combine(AppDir, "BatLook.old.exe");
+                if (File.Exists(old)) File.Delete(old);
+                File.Move(exe, old);
+                try { File.Copy(newExe, exe); }
+                catch { File.Move(old, exe); throw; }
+                foreach (string f in Files) File.Copy(Path.Combine(tmp, f), Path.Combine(AppDir, f), true);
+
+                Process.Start(exe, "--updated");
+                return null;
+            }
+            catch (Exception ex) { return "Не удалось обновить: " + ex.Message; }
+        }
+
+        public static void Cleanup()
+        {
+            try { string old = Path.Combine(AppDir, "BatLook.old.exe"); if (File.Exists(old)) File.Delete(old); } catch { }
+            try { if (Directory.Exists(TempDir)) Directory.Delete(TempDir, true); } catch { }
+        }
+    }
+
     class Widget : Form
     {
         readonly ContextMenuStrip menu = new ContextMenuStrip();
@@ -271,6 +373,10 @@ namespace BatLook
         DateTime lastMenuClose = DateTime.MinValue;
         Native.WinEventProc fgProc;   // kept in a field so the GC doesn't collect the callback
         IntPtr fgHook = IntPtr.Zero;
+        readonly ToolStripMenuItem updateItem = new ToolStripMenuItem();
+        readonly ToolStripMenuItem checkItem = new ToolStripMenuItem("Проверить обновления");
+        readonly System.Windows.Forms.Timer updTimer = new System.Windows.Forms.Timer();
+        bool updating = false;
 
         public Widget()
         {
@@ -291,7 +397,21 @@ namespace BatLook
             exitItem.Click += (s, e) => Application.Exit();
             var uninstallItem = new ToolStripMenuItem("Удалить BatLook…");
             uninstallItem.Click += (s, e) => Uninstall();
-            menu.Items.AddRange(new ToolStripItem[] { infoItem, new ToolStripSeparator(), autoItem, resetItem, new ToolStripSeparator(), exitItem, uninstallItem });
+            updateItem.Font = new Font(menu.Font, FontStyle.Bold);
+            updateItem.Visible = false;
+            updateItem.Click += (s, e) => StartUpdate();
+            checkItem.Click += (s, e) => Updater.CheckAsync(err => Ui(() =>
+            {
+                if (err != null) MessageBox.Show("Не удалось проверить обновления:\n" + err, "BatLook");
+                else if (Updater.Available == null) MessageBox.Show("У вас последняя версия (" + Updater.Current + ").", "BatLook");
+                else ShowMenu();
+            }));
+            menu.Items.AddRange(new ToolStripItem[] { infoItem, updateItem, new ToolStripSeparator(), autoItem, resetItem, checkItem,
+                new ToolStripSeparator(), exitItem, uninstallItem });
+
+            Updater.Changed += () => Ui(() => Redraw(true));
+            updTimer.Interval = 8000;   // first check shortly after start, then every 3 hours
+            updTimer.Tick += (s, e) => { updTimer.Interval = 3 * 60 * 60 * 1000; Updater.CheckAsync(null); };
 
             offset = Settings.LoadOffset();
 
@@ -366,7 +486,9 @@ namespace BatLook
             light = Settings.LightTaskbar;
             Redraw(true);
             timer.Start();
+            updTimer.Start();
             MouseReader.Start();
+            ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(); });
 
             // react instantly when the active window changes (Start menu, alt-tab, games) instead of waiting for the timer
             fgProc = (hook, ev, hwnd, idObj, idChild, thread, time) => { try { BeginInvoke((Action)Tick); } catch { } };
@@ -377,6 +499,28 @@ namespace BatLook
         {
             if (fgHook != IntPtr.Zero) Native.UnhookWinEvent(fgHook);
             base.OnFormClosed(e);
+        }
+
+        void Ui(Action a)
+        {
+            try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }
+        }
+
+        void StartUpdate()
+        {
+            if (updating) return;
+            updating = true;
+            CloseMenu();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string err = Updater.Apply();
+                Ui(() =>
+                {
+                    if (err == null) { Application.Exit(); return; }
+                    updating = false;
+                    MessageBox.Show(err, "BatLook — обновление");
+                });
+            });
         }
 
         void ShowMenu()
@@ -418,6 +562,12 @@ namespace BatLook
             }
             if (!MouseReader.Connected) t += "  ·  донгл не найден";
             infoItem.Text = t;
+
+            string av = Updater.Available;
+            updateItem.Visible = av != null;
+            updateItem.Enabled = !updating;
+            updateItem.Text = updating ? "Обновляется…" : "Обновить до версии " + av;
+            checkItem.Text = "Проверить обновления (сейчас " + Updater.Current + ")";
         }
 
         void Tick()
@@ -525,7 +675,7 @@ namespace BatLook
 
             string key = string.Join("|", new string[] {
                 x.ToString(), y.ToString(), w.ToString(), h.ToString(), light.ToString(),
-                MouseReader.Percent.ToString(), MouseReader.Charging.ToString(), MouseReader.Connected.ToString() });
+                MouseReader.Percent.ToString(), MouseReader.Charging.ToString(), MouseReader.Connected.ToString(), (Updater.Available != null).ToString() });
             if (!force && key == lastKey) return;
             lastKey = key;
 
@@ -571,6 +721,14 @@ namespace BatLook
                 }
                 using (var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     g.DrawLine(pen, ix + iw / 2f, iy + ih * 0.14f, ix + iw / 2f, iy + ih * 0.32f);
+
+                // update available: small blue dot at the top-right of the mouse icon
+                if (Updater.Available != null)
+                {
+                    float d = 5.5f * scale;
+                    using (var br = new SolidBrush(Color.FromArgb(255, 60, 150, 255)))
+                        g.FillEllipse(br, ix + iw - d * 0.4f, iy - d * 0.5f, d, d);
+                }
 
                 // percent text
                 string txt = pct < 0 ? "--" : pct + "%";
@@ -639,18 +797,26 @@ namespace BatLook
     static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
-            bool created;
-            using (var m = new Mutex(true, "BatLook_single_instance", out created))
+            bool afterUpdate = Array.IndexOf(args, "--updated") >= 0;
+            using (var m = new Mutex(false, "BatLook_single_instance"))
             {
-                if (!created) return;
-                Native.SetProcessDPIAware();
-                Application.EnableVisualStyles();
-                bool first = Settings.FirstRun;
-                Settings.LoadLast();
-                if (first) { try { Settings.Autostart = true; } catch { } }
-                Application.Run(new Widget());
+                bool got;
+                // after an update the old instance may still be closing — wait for it
+                try { got = m.WaitOne(afterUpdate ? 15000 : 0); }
+                catch (AbandonedMutexException) { got = true; }
+                if (!got) return;
+                try
+                {
+                    Native.SetProcessDPIAware();
+                    Application.EnableVisualStyles();
+                    bool first = Settings.FirstRun;
+                    Settings.LoadLast();
+                    if (first) { try { Settings.Autostart = true; } catch { } }
+                    Application.Run(new Widget());
+                }
+                finally { try { m.ReleaseMutex(); } catch { } }
             }
         }
     }
