@@ -342,6 +342,8 @@ charging_mask = 02
 
         public bool HideWhenDisconnected = false;   // Bluetooth: paired-but-off devices stay hidden
         public bool Hidden = false;                 // hidden by the user in the device list
+        public DateTime UnplugAt = DateTime.MinValue;   // when charging stopped (readings jump right after)
+        public int PendingPct = -1;                     // suspicious jump waiting for confirmation
 
         // shown on the widget only once we have ever heard from it
         public bool Seen { get { return Connected || (Percent >= 0 && !HideWhenDisconnected); } }
@@ -528,15 +530,14 @@ charging_mask = 02
                                         }
                                         else if (kind == 1)
                                         {
-                                            d.Percent = pct;
-                                            if (p.ChargingByte >= 0 && p.ChargingMatch == null) d.Charging = chg;
+                                            if (p.ChargingByte >= 0 && p.ChargingMatch == null) SetCharging(d, chg);
+                                            if (AcceptPercent(d, pct)) { d.Percent = pct; d.LastUpdate = DateTime.Now; }
                                             d.Connected = true;
-                                            d.LastUpdate = DateTime.Now;
                                             Fire();
                                         }
                                         else if (kind == 2 && d.Charging != chg)
                                         {
-                                            d.Charging = chg;
+                                            SetCharging(d, chg);
                                             Fire();
                                         }
                                     }
@@ -550,6 +551,30 @@ charging_mask = 02
                 if (d.Connected) { d.Connected = false; Fire(); }
                 Thread.Sleep(3000);
             }
+        }
+
+        const double HoldAfterUnplugSeconds = 3;
+
+        static void SetCharging(DeviceState d, bool chg)
+        {
+            if (d.Charging && !chg) d.UnplugAt = DateTime.Now;
+            d.Charging = chg;
+        }
+
+        // Right after the charger is removed many devices briefly report a wrong (often 100%) value.
+        // 1) ignore readings for a few seconds after unplugging;
+        // 2) on battery the level can't jump up: a rise of more than 10% needs a second reading to confirm it.
+        static bool AcceptPercent(DeviceState d, int pct)
+        {
+            if ((DateTime.Now - d.UnplugAt).TotalSeconds < HoldAfterUnplugSeconds) return false;
+            if (!d.Charging && d.Connected && d.Percent >= 0 && pct > d.Percent + 10)
+            {
+                if (d.PendingPct >= 0 && Math.Abs(d.PendingPct - pct) <= 3) { d.PendingPct = -1; return true; }
+                d.PendingPct = pct;
+                return false;
+            }
+            d.PendingPct = -1;
+            return true;
         }
 
         // protocol = request: periodically sends the profile's (read-only) battery queries
@@ -1095,7 +1120,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.1.1";
+        public const string Current = "2.1.2";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
@@ -2875,7 +2900,7 @@ charging_mask = 02
             var all = data[ids[devBox.SelectedIndex]];
             DateTime t0 = RangeStart(all), t1 = DateTime.Now;
             if (t1 <= t0) t1 = t0.AddHours(1);
-            var pts = all.FindAll(p => p.T >= t0 && p.T <= t1);
+            var pts = RemoveSpikes(all.FindAll(p => p.T >= t0 && p.T <= t1));
 
             float s = g.DpiX / 96f;
             float left = 44 * s, right = rc.Width - 14 * s, top = 14 * s, bottom = rc.Height - 30 * s;
@@ -2942,6 +2967,26 @@ charging_mask = 02
             }
             else txt += "\nРасход посчитается, когда наберётся хотя бы час данных без зарядки.";
             summary.Text = txt;
+        }
+
+        // a lone point that jumps up while not charging (e.g. the "100%" right after unplugging) is noise
+        static List<HistPoint> RemoveSpikes(List<HistPoint> pts)
+        {
+            var res = new List<HistPoint>();
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var c = pts[i];
+                if (!c.Charging && i > 0)
+                {
+                    var a = pts[i - 1];
+                    bool nearPrev = (c.T - a.T).TotalMinutes <= 30;
+                    bool upFromPrev = nearPrev && c.Pct > a.Pct + 8;
+                    bool downAfter = i + 1 >= pts.Count || (pts[i + 1].T - c.T).TotalMinutes > 30 || pts[i + 1].Pct < c.Pct - 8;
+                    if (upFromPrev && (a.Charging || downAfter)) continue;
+                }
+                res.Add(c);
+            }
+            return res;
         }
 
         static string FormatHours(double h)
