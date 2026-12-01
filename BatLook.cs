@@ -1028,8 +1028,10 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.0.1";
-        const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
+        public const string Current = "2.0.2";
+        const string Repo = "vladmonster2002-eng/batlook";
+        const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
+        static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "devices.ini", "build.bat", "uninstall.bat" };
 
         public static volatile string Available;   // newer version on GitHub, or null
@@ -1047,9 +1049,28 @@ charging_mask = 02
             return wc;
         }
 
+        // raw.githubusercontent.com caches branch URLs for ~5 minutes, commit URLs never go stale:
+        // ask the API for the newest commit of main, then read files from that commit
+        static string LatestSha()
+        {
+            try
+            {
+                using (var wc = Client())
+                {
+                    wc.Headers[HttpRequestHeader.Accept] = "application/vnd.github.sha";
+                    string sha = wc.DownloadString("https://api.github.com/repos/" + Repo + "/commits/main").Trim();
+                    return Regex.IsMatch(sha, "^[0-9a-f]{40}$") ? sha : null;
+                }
+            }
+            catch (Exception ex) { Dbg.Log("update: commit lookup failed (" + ex.Message + "), using branch URL"); return null; }
+        }
+
         static byte[] Download(string file)
         {
-            using (var wc = Client()) return wc.DownloadData(Raw + file + "?t=" + DateTime.UtcNow.Ticks);
+            string sha = latestSha;
+            string url = sha != null ? "https://raw.githubusercontent.com/" + Repo + "/" + sha + "/" + file
+                                     : RawMain + file + "?t=" + DateTime.UtcNow.Ticks;
+            using (var wc = Client()) return wc.DownloadData(url);
         }
 
         // runs in background; onDone gets null on success or an error message
@@ -1060,6 +1081,7 @@ charging_mask = 02
                 string err = null;
                 try
                 {
+                    latestSha = LatestSha();
                     string v = Encoding.UTF8.GetString(Download("version.txt")).Trim().TrimStart('\uFEFF');
                     Available = new Version(v) > new Version(Current) ? v : null;
                 }
