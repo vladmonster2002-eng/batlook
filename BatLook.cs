@@ -361,7 +361,8 @@ charging_mask = 02
             get
             {
                 var v = new List<DeviceState>();
-                foreach (var d in Ordered(false)) if (d.Seen && !d.Hidden) v.Add(d);
+                bool showOff = Settings.GetBool("show_disconnected", true);
+                foreach (var d in Ordered(false)) if (d.Seen && !d.Hidden && (showOff || d.Connected)) v.Add(d);
                 return v;
             }
         }
@@ -1094,7 +1095,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.1.0";
+        public const string Current = "2.1.1";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
@@ -1322,7 +1323,13 @@ charging_mask = 02
 
             var wizardItem = new ToolStripMenuItem("Найти новое устройство…");
             wizardItem.Click += (s, e) => OpenWizard();
-            menu.Items.AddRange(new ToolStripItem[] { updateItem, devicesItem, historyItem, wizardItem, notifyMenu, devMenu, new ToolStripSeparator(), autoItem, resetItem, checkItem,
+            var showOffItem = new ToolStripMenuItem("Показывать отключённые устройства")
+            {
+                Checked = Settings.GetBool("show_disconnected", true),
+                CheckOnClick = true
+            };
+            showOffItem.CheckedChanged += (s, e) => { Settings.SetBool("show_disconnected", showOffItem.Checked); lastKey = ""; Redraw(true); };
+            menu.Items.AddRange(new ToolStripItem[] { updateItem, devicesItem, historyItem, wizardItem, notifyMenu, devMenu, new ToolStripSeparator(), autoItem, showOffItem, resetItem, checkItem,
                 new ToolStripSeparator(), exitItem, uninstallItem });
 
             onUpdateChanged = () => Ui(() => Redraw(true));
@@ -1716,7 +1723,9 @@ charging_mask = 02
             }
         }
 
-        static string Label(DeviceState d) { return d.Percent < 0 ? "--" : d.Percent + "%"; }
+        // a device that is not connected right now shows a dash, not its last known value
+        static string Label(DeviceState d) { return (!d.Connected || d.Percent < 0) ? "--" : d.Percent + "%"; }
+        static bool Live(DeviceState d) { return d.Connected && d.Percent >= 0; }
 
         Font MakeFont() { return new Font("Segoe UI Semibold", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel); }
 
@@ -1727,7 +1736,7 @@ charging_mask = 02
             float iw, ih; IconSize(d.P.Type, h, out iw, out ih);
             float tw = g.MeasureString(Label(d), font, PointF.Empty, StringFormat.GenericTypographic).Width;
             float w = iw + 7 * scale + tw;
-            if (d.Charging && d.Percent >= 0) w += 4 * scale + BoltHeight(h) * 0.55f;
+            if (d.Charging && Live(d)) w += 4 * scale + BoltHeight(h) * 0.55f;
             return w;
         }
 
@@ -1782,8 +1791,8 @@ charging_mask = 02
 
                 foreach (var d in items)
                 {
-                    int pct = d.Percent;
-                    bool charging = d.Charging;
+                    int pct = Live(d) ? d.Percent : -1;
+                    bool charging = d.Charging && Live(d);
                     bool fresh = d.Connected;
 
                     Color fg = light ? Color.FromArgb(28, 28, 28) : Color.FromArgb(245, 245, 245);
