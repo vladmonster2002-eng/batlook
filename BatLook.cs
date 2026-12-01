@@ -2,6 +2,7 @@
 // Build: build.bat (uses the C# compiler that ships with Windows / .NET Framework 4).
 
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -94,51 +95,210 @@ namespace BatLook
 
     // Listens to the Attack Shark dongle. The dongle pushes reports: 03 55 40 <state> <percent>
     // state: 01 = on battery, 03 = charging (bit 0x02)
-    static class MouseReader
+    // ---------------------------------------------------------------------------------------------
+    // Device profiles. A profile describes HOW to read battery from one device model; the code only
+    // knows generic protocol types. Sources (later ones override earlier ones by id):
+    //   1) built-in defaults below  2) devices.ini next to the exe (comes with updates)
+    //   3) %APPDATA%\BatLook\profiles.ini (user's own profiles, e.g. from the future analysis wizard)
+    // ---------------------------------------------------------------------------------------------
+    class Profile
     {
-        const ushort VID = 0x1D57, PID = 0xFA60;
-        public static volatile int Percent = -1;
-        public static volatile bool Charging = false;
-        public static volatile bool Connected = false;
-        public static DateTime LastUpdate = DateTime.MinValue;
-        public static event Action Changed;
+        public string Id = "", Name = "", Type = "other", Protocol = "push";
+        public ushort Vid, Pid;
+        public int UsagePage = -1;          // HID usage page of the collection to listen to (-1 = any)
+        public int InputLen = 0;            // expected input report length (0 = any)
+        public string Iface = "";           // fallback: substring of the device path, e.g. "mi_02&col03"
+        public int[] Match = new int[0];    // report prefix; -1 = wildcard (??)
+        public int PercentByte = -1;
+        public int ChargingByte = -1, ChargingMask = 0;
+        public int MaxValue = 100;          // raw value that means 100%
 
+        public int MinLength
+        {
+            get { return Math.Max(Math.Max(Match.Length, PercentByte + 1), ChargingByte + 1); }
+        }
+
+        public override string ToString() { return Id + " (" + Vid.ToString("X4") + ":" + Pid.ToString("X4") + ")"; }
+    }
+
+    static class Profiles
+    {
+        // the Attack Shark X11 profile is built in, so the app works even without devices.ini
+        const string Defaults = @"
+[attack-shark-x11]
+name = Attack Shark X11
+type = mouse
+protocol = push
+vid = 1D57
+pid = FA60
+usage_page = 000A
+input_len = 5
+interface = mi_02&col03
+match = 03 55 40
+percent_byte = 4
+charging_byte = 3
+charging_mask = 02
+";
+
+        public static string UserFile { get { return Path.Combine(Settings.DataDir, "profiles.ini"); } }
+        static string BundledFile { get { return Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "devices.ini"); } }
+
+        public static List<Profile> Load()
+        {
+            var byId = new Dictionary<string, Profile>();
+            var order = new List<string>();
+            Action<string, string> add = (text, source) =>
+            {
+                foreach (var p in Parse(text, source))
+                {
+                    if (!byId.ContainsKey(p.Id)) order.Add(p.Id);
+                    byId[p.Id] = p;
+                }
+            };
+            add(Defaults, "built-in");
+            try { if (File.Exists(BundledFile)) add(File.ReadAllText(BundledFile), "devices.ini"); } catch (Exception ex) { Dbg.Log("devices.ini: " + ex.Message); }
+            try { if (File.Exists(UserFile)) add(File.ReadAllText(UserFile), "profiles.ini"); } catch (Exception ex) { Dbg.Log("profiles.ini: " + ex.Message); }
+            var list = new List<Profile>();
+            foreach (string id in order) list.Add(byId[id]);
+            return list;
+        }
+
+        static int Hex(string s) { return Convert.ToInt32(s.Trim(), 16); }
+
+        static List<Profile> Parse(string text, string source)
+        {
+            var result = new List<Profile>();
+            Profile cur = null;
+            int lineNo = 0;
+            foreach (string raw in text.Replace("\r", "").Split('\n'))
+            {
+                lineNo++;
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith(";") || line.StartsWith("#")) continue;
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                {
+                    if (cur != null && Valid(cur, source)) result.Add(cur);
+                    cur = new Profile { Id = line.Substring(1, line.Length - 2).Trim().ToLowerInvariant() };
+                    continue;
+                }
+                if (cur == null) continue;
+                int eq = line.IndexOf('=');
+                if (eq < 0) continue;
+                string key = line.Substring(0, eq).Trim().ToLowerInvariant();
+                string val = line.Substring(eq + 1).Trim();
+                int c = val.IndexOf(" ;"); if (c >= 0) val = val.Substring(0, c).Trim();   // trailing comment
+                try
+                {
+                    switch (key)
+                    {
+                        case "name": cur.Name = val; break;
+                        case "type": cur.Type = val.ToLowerInvariant(); break;
+                        case "protocol": cur.Protocol = val.ToLowerInvariant(); break;
+                        case "vid": cur.Vid = (ushort)Hex(val); break;
+                        case "pid": cur.Pid = (ushort)Hex(val); break;
+                        case "usage_page": cur.UsagePage = Hex(val); break;
+                        case "input_len": cur.InputLen = int.Parse(val); break;
+                        case "interface": cur.Iface = val.ToLowerInvariant(); break;
+                        case "match":
+                            var parts = val.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                            cur.Match = new int[parts.Length];
+                            for (int i = 0; i < parts.Length; i++) cur.Match[i] = parts[i] == "??" ? -1 : Hex(parts[i]);
+                            break;
+                        case "percent_byte": cur.PercentByte = int.Parse(val); break;
+                        case "charging_byte": cur.ChargingByte = int.Parse(val); break;
+                        case "charging_mask": cur.ChargingMask = Hex(val); break;
+                        case "max_value": cur.MaxValue = int.Parse(val); break;
+                    }
+                }
+                catch { Dbg.Log(source + " line " + lineNo + ": bad value for '" + key + "'"); }
+            }
+            if (cur != null && Valid(cur, source)) result.Add(cur);
+            return result;
+        }
+
+        static bool Valid(Profile p, string source)
+        {
+            bool ok = p.Id.Length > 0 && p.Vid != 0 && p.Protocol == "push" && p.PercentByte >= 0 && p.MaxValue > 0;
+            if (!ok) Dbg.Log(source + ": profile [" + p.Id + "] skipped (incomplete or unsupported protocol '" + p.Protocol + "')");
+            if (p.Name.Length == 0) p.Name = p.Id;
+            return ok;
+        }
+    }
+
+    class DeviceState
+    {
+        public Profile P;
+        public volatile int Percent = -1;
+        public volatile bool Charging = false;
+        public volatile bool Connected = false;
+        public DateTime LastUpdate = DateTime.MinValue;
+
+        // shown on the widget only once we have ever heard from it
+        public bool Seen { get { return Connected || Percent >= 0; } }
+    }
+
+    // Starts one listener per profile and keeps the current state of every device
+    static class Devices
+    {
+        public static readonly List<DeviceState> All = new List<DeviceState>();
+        public static event Action Changed;
         static bool started = false;
+
+        static void Fire() { var c = Changed; if (c != null) c(); }
+
+        public static List<DeviceState> Visible
+        {
+            get
+            {
+                var v = new List<DeviceState>();
+                lock (All) foreach (var d in All) if (d.Seen) v.Add(d);
+                return v;
+            }
+        }
 
         public static void Start()
         {
             if (started) return;
             started = true;
-            var t = new Thread(Loop); t.IsBackground = true; t.Start();
+            foreach (var p in Profiles.Load())
+            {
+                var d = new DeviceState { P = p };
+                lock (All) All.Add(d);
+            }
+            Settings.LoadValues(All);
+            Dbg.Log("profiles: " + string.Join(", ", All.ConvertAll(x => x.P.ToString()).ToArray()));
+            foreach (var d in All)
+            {
+                var dev = d;
+                var t = new Thread(() => Loop(dev)); t.IsBackground = true; t.Start();
+            }
         }
 
-        static void Fire() { var c = Changed; if (c != null) c(); }
-
-        static void Loop()
+        static void Loop(DeviceState d)
         {
+            var p = d.P;
             while (true)
             {
                 try
                 {
                     int len;
-                    string path = FindPath(out len);
+                    string path = FindPath(p, out len);
                     if (path != null)
                     {
                         using (var h = Native.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
                         {
                             if (!h.IsInvalid)
                             {
-                                Connected = true; Fire();
-                                var buf = new byte[Math.Max(len, 5)];
+                                d.Connected = true; Fire();
+                                var buf = new byte[Math.Max(Math.Max(len, p.MinLength), 1)];
                                 while (true)
                                 {
                                     int n;
                                     if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
-                                    if (n >= 5 && buf[0] == 0x03 && buf[1] == 0x55 && buf[2] == 0x40 && buf[4] <= 100)
+                                    int pct; bool chg;
+                                    if (TryParse(p, buf, n, out pct, out chg))
                                     {
-                                        Percent = buf[4];
-                                        Charging = (buf[3] & 0x02) != 0;
-                                        LastUpdate = DateTime.Now;
+                                        d.Percent = pct; d.Charging = chg; d.LastUpdate = DateTime.Now;
                                         Fire();
                                     }
                                 }
@@ -146,16 +306,30 @@ namespace BatLook
                         }
                     }
                 }
-                catch { }
-                if (Connected) { Connected = false; Fire(); }
+                catch (Exception ex) { Dbg.Log(p.Id + ": " + ex.Message); }
+                if (d.Connected) { d.Connected = false; Fire(); }
                 Thread.Sleep(3000);
             }
         }
 
-        static string FindPath(out int inputLen)
+        public static bool TryParse(Profile p, byte[] buf, int n, out int pct, out bool charging)
         {
-            inputLen = 5;
-            string fallback = null; int fallbackLen = 5;
+            pct = -1; charging = false;
+            if (n < p.MinLength) return false;
+            for (int i = 0; i < p.Match.Length; i++)
+                if (p.Match[i] >= 0 && buf[i] != p.Match[i]) return false;
+            int raw = buf[p.PercentByte];
+            if (raw > p.MaxValue) return false;
+            pct = p.MaxValue == 100 ? raw : (int)Math.Round(raw * 100.0 / p.MaxValue);
+            if (p.ChargingByte >= 0) charging = (buf[p.ChargingByte] & p.ChargingMask) != 0;
+            return true;
+        }
+
+        static string FindPath(Profile p, out int inputLen)
+        {
+            inputLen = p.InputLen;
+            string fallback = null; int fallbackLen = p.InputLen;
+            string vidpid = "vid_" + p.Vid.ToString("x4") + "&pid_" + p.Pid.ToString("x4");
             Guid g; Native.HidD_GetHidGuid(out g);
             IntPtr set = Native.SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
             try
@@ -177,7 +351,7 @@ namespace BatLook
                     finally { Marshal.FreeHGlobal(det); }
                     if (path == null) continue;
                     string lp = path.ToLowerInvariant();
-                    if (!lp.Contains("vid_1d57&pid_fa60")) continue;
+                    if (!lp.Contains(vidpid)) continue;
 
                     using (var q = Native.CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
                     {
@@ -187,8 +361,13 @@ namespace BatLook
                         var c = new Native.HIDP_CAPS();
                         Native.HidP_GetCaps(pd, ref c);
                         Native.HidD_FreePreparsedData(pd);
-                        if (c.UsagePage == 0x000A && c.InputReportByteLength == 5) { inputLen = 5; return path; }
-                        if (lp.Contains("mi_02&col03")) { fallback = path; fallbackLen = c.InputReportByteLength; }
+                        bool pageOk = p.UsagePage < 0 || c.UsagePage == p.UsagePage;
+                        bool lenOk = p.InputLen <= 0 || c.InputReportByteLength == p.InputLen;
+                        if (pageOk && lenOk && c.InputReportByteLength > 0 && (p.UsagePage >= 0 || p.InputLen > 0))
+                        {
+                            inputLen = c.InputReportByteLength; return path;
+                        }
+                        if (p.Iface.Length > 0 && lp.Contains(p.Iface)) { fallback = path; fallbackLen = c.InputReportByteLength; }
                     }
                 }
             }
@@ -217,22 +396,60 @@ namespace BatLook
             try { Directory.CreateDirectory(Dir); File.WriteAllText(OffsetFile, v.ToString()); } catch { }
         }
 
-        public static bool FirstRun { get { return !File.Exists(LastFile); } }
+        static string ValuesFile { get { return Path.Combine(Dir, "last_values.txt"); } }
 
-        public static void SaveLast(int pct, bool charging)
+        public static bool FirstRun { get { return !File.Exists(LastFile) && !File.Exists(ValuesFile); } }
+
+        public static void MarkInstalled()
         {
-            try { Directory.CreateDirectory(Dir); File.WriteAllText(LastFile, pct + ";" + (charging ? 1 : 0) + ";" + DateTime.Now.Ticks); } catch { }
+            try { Directory.CreateDirectory(Dir); if (!File.Exists(ValuesFile)) File.WriteAllText(ValuesFile, ""); } catch { }
         }
 
-        public static void LoadLast()
+        // one line per device: id|percent|charging|ticks
+        public static void SaveValues(List<DeviceState> all)
         {
             try
             {
-                if (!File.Exists(LastFile)) { Directory.CreateDirectory(Dir); File.WriteAllText(LastFile, "-1;0;0"); return; }
-                var p = File.ReadAllText(LastFile).Split(';');
-                int pct = int.Parse(p[0]);
-                if (pct >= 0 && pct <= 100) MouseReader.Percent = pct;
-                if (p.Length > 2) MouseReader.LastUpdate = new DateTime(long.Parse(p[2]));
+                var sb = new StringBuilder();
+                lock (all)
+                    foreach (var d in all)
+                        if (d.Percent >= 0)
+                            sb.Append(d.P.Id).Append('|').Append(d.Percent).Append('|').Append(d.Charging ? 1 : 0).Append('|').Append(d.LastUpdate.Ticks).Append("\r\n");
+                Directory.CreateDirectory(Dir);
+                File.WriteAllText(ValuesFile, sb.ToString());
+            }
+            catch { }
+        }
+
+        public static void LoadValues(List<DeviceState> all)
+        {
+            try
+            {
+                if (File.Exists(ValuesFile))
+                {
+                    foreach (string line in File.ReadAllLines(ValuesFile))
+                    {
+                        var p = line.Split('|');
+                        if (p.Length < 4) continue;
+                        var d = all.Find(x => x.P.Id == p[0]);
+                        if (d == null) continue;
+                        int pct = int.Parse(p[1]);
+                        if (pct >= 0 && pct <= 100) d.Percent = pct;
+                        d.LastUpdate = new DateTime(long.Parse(p[3]));
+                    }
+                }
+                else if (File.Exists(LastFile))
+                {
+                    // v1.x kept a single value for the Attack Shark mouse
+                    var p = File.ReadAllText(LastFile).Split(';');
+                    var d = all.Find(x => x.P.Id == "attack-shark-x11");
+                    int pct = int.Parse(p[0]);
+                    if (d != null && pct >= 0 && pct <= 100)
+                    {
+                        d.Percent = pct;
+                        if (p.Length > 2) d.LastUpdate = new DateTime(long.Parse(p[2]));
+                    }
+                }
             }
             catch { }
         }
@@ -309,9 +526,9 @@ namespace BatLook
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.3.0";
+        public const string Current = "1.4.0";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
-        static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "build.bat", "uninstall.bat" };
+        static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "devices.ini", "build.bat", "uninstall.bat" };
 
         public static volatile string Available;   // newer version on GitHub, or null
         public static event Action Changed;
@@ -408,7 +625,7 @@ namespace BatLook
     class Widget : Form
     {
         readonly ContextMenuStrip menu = new ContextMenuStrip();
-        readonly ToolStripMenuItem infoItem = new ToolStripMenuItem();
+        readonly List<ToolStripItem> deviceItems = new List<ToolStripItem>();
         readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("Запускать вместе с Windows");
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         float scale = 1f;
@@ -444,7 +661,6 @@ namespace BatLook
 
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
 
-            infoItem.Enabled = false;
             autoItem.Checked = Settings.Autostart;
             autoItem.Click += (s, e) => { Settings.Autostart = !Settings.Autostart; autoItem.Checked = Settings.Autostart; };
             var resetItem = new ToolStripMenuItem("Вернуть на место по умолчанию");
@@ -462,7 +678,7 @@ namespace BatLook
                 else if (Updater.Available == null) MessageBox.Show("У вас последняя версия (" + Updater.Current + ").", "BatLook");
                 else ShowMenu();
             }));
-            menu.Items.AddRange(new ToolStripItem[] { infoItem, updateItem, new ToolStripSeparator(), autoItem, resetItem, checkItem,
+            menu.Items.AddRange(new ToolStripItem[] { updateItem, new ToolStripSeparator(), autoItem, resetItem, checkItem,
                 new ToolStripSeparator(), exitItem, uninstallItem });
 
             onUpdateChanged = () => Ui(() => Redraw(true));
@@ -517,18 +733,18 @@ namespace BatLook
                 {
                     if (IsHandleCreated) BeginInvoke((Action)(() =>
                     {
-                        if (MouseReader.Percent >= 0) Settings.SaveLast(MouseReader.Percent, MouseReader.Charging);
+                        Settings.SaveValues(Devices.All);
                         Redraw(true);
                     }));
                 }
                 catch { }
             };
-            MouseReader.Changed += onMouseChanged;
+            Devices.Changed += onMouseChanged;
         }
 
         protected override void Dispose(bool disposing)
         {
-            MouseReader.Changed -= onMouseChanged;
+            Devices.Changed -= onMouseChanged;
             Updater.Changed -= onUpdateChanged;
             if (fgHook != IntPtr.Zero) { Native.UnhookWinEvent(fgHook); fgHook = IntPtr.Zero; }
             if (locHook != IntPtr.Zero) { Native.UnhookWinEvent(locHook); locHook = IntPtr.Zero; }
@@ -554,7 +770,7 @@ namespace BatLook
             Redraw(true);
             timer.Start();
             updTimer.Start();
-            MouseReader.Start();
+            Devices.Start();
             ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(); });
 
             // react instantly when the active window changes (Start menu, alt-tab, games) instead of waiting for the timer
@@ -628,17 +844,25 @@ namespace BatLook
 
         void UpdateInfo()
         {
-            string t;
-            if (MouseReader.Percent < 0) t = "Attack Shark X11: нет данных";
-            else
+            foreach (var it in deviceItems) { menu.Items.Remove(it); it.Dispose(); }
+            deviceItems.Clear();
+
+            var list = Devices.Visible;
+            if (list.Count == 0) deviceItems.Add(new ToolStripMenuItem("Устройства не найдены") { Enabled = false });
+            foreach (var d in list)
             {
-                t = "Attack Shark X11: " + MouseReader.Percent + "%";
-                if (MouseReader.Charging) t += " (заряжается)";
-                if (MouseReader.LastUpdate != DateTime.MinValue && MouseReader.LastUpdate.Year > 2000)
-                    t += "  ·  обновлено " + MouseReader.LastUpdate.ToString("HH:mm");
+                string t = d.P.Name + ": ";
+                if (d.Percent < 0) t += "нет данных";
+                else
+                {
+                    t += d.Percent + "%";
+                    if (d.Charging) t += " (заряжается)";
+                    if (d.LastUpdate.Year > 2000) t += "  ·  обновлено " + d.LastUpdate.ToString("HH:mm");
+                }
+                if (!d.Connected) t += "  ·  не подключено";
+                deviceItems.Add(new ToolStripMenuItem(t) { Enabled = false });
             }
-            if (!MouseReader.Connected) t += "  ·  донгл не найден";
-            infoItem.Text = t;
+            for (int i = 0; i < deviceItems.Count; i++) menu.Items.Insert(i, deviceItems[i]);
 
             string av = Updater.Available;
             updateItem.Visible = av != null;
@@ -792,18 +1016,52 @@ namespace BatLook
             catch { return -1; }
         }
 
-        int ContentWidth(int h)
+        // what the widget shows: every device we have heard from, or a "--" placeholder
+        List<DeviceState> Shown()
         {
-            float ih = h * 0.42f, iw = ih * 0.64f;
-            int pct = MouseReader.Percent;
-            string txt = pct < 0 ? "--" : pct + "%";
-            float tw;
+            var v = Devices.Visible;
+            if (v.Count == 0) v.Add(new DeviceState { P = new Profile { Id = "none", Name = "-", Type = "mouse" } });
+            return v;
+        }
+
+        // icon box for a device type, relative to the taskbar height
+        static void IconSize(string type, int h, out float iw, out float ih)
+        {
+            float bh = h * 0.42f;
+            switch (type)
+            {
+                case "mouse": ih = bh; iw = bh * 0.64f; break;
+                case "headset": ih = bh; iw = bh * 0.95f; break;
+                case "keyboard": ih = bh * 0.62f; iw = bh * 1.35f; break;
+                case "gamepad": ih = bh * 0.68f; iw = bh * 1.25f; break;
+                default: ih = bh * 0.56f; iw = bh * 1.05f; break;   // generic battery
+            }
+        }
+
+        static string Label(DeviceState d) { return d.Percent < 0 ? "--" : d.Percent + "%"; }
+
+        Font MakeFont() { return new Font("Segoe UI Semibold", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel); }
+
+        float BoltHeight(int h) { return h * 0.42f * 0.62f; }
+
+        float ItemWidth(Graphics g, Font font, DeviceState d, int h)
+        {
+            float iw, ih; IconSize(d.P.Type, h, out iw, out ih);
+            float tw = g.MeasureString(Label(d), font, PointF.Empty, StringFormat.GenericTypographic).Width;
+            float w = iw + 7 * scale + tw;
+            if (d.Charging && d.Percent >= 0) w += 4 * scale + BoltHeight(h) * 0.55f;
+            return w;
+        }
+
+        float ItemGap { get { return 12 * scale; } }
+
+        int ContentWidth(int h, List<DeviceState> items)
+        {
+            float total = 4 * scale + 6 * scale + (items.Count - 1) * ItemGap;
             using (var tmp = new Bitmap(1, 1))
             using (var g = Graphics.FromImage(tmp))
-            using (var font = new Font("Segoe UI Semibold", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
-                tw = g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic).Width;
-            float total = 4 * scale + iw + 7 * scale + tw + 6 * scale;
-            if (MouseReader.Charging && pct >= 0) total += 4 * scale + ih * 0.62f * 0.55f;
+            using (var font = MakeFont())
+                foreach (var d in items) total += ItemWidth(g, font, d, h);
             return (int)Math.Ceiling(total);
         }
 
@@ -812,7 +1070,8 @@ namespace BatLook
             Rectangle b = Screen.PrimaryScreen.Bounds, wa = Screen.PrimaryScreen.WorkingArea;
             int h = b.Bottom - wa.Bottom;
             if (h <= 0) h = (int)(48 * scale);
-            int w = ContentWidth(h);
+            var items = Shown();
+            int w = ContentWidth(h, items);
 
             int tray = TrayLeft(b);
             int anchorRight = tray > 0 ? tray - (int)Math.Round(4 * scale) : b.Right - (int)Math.Round(250 * scale);
@@ -821,89 +1080,146 @@ namespace BatLook
             if (x + w > b.Right) x = b.Right - w;
             int y = b.Bottom - h;
 
-            string key = string.Join("|", new string[] {
-                x.ToString(), y.ToString(), w.ToString(), h.ToString(), light.ToString(),
-                MouseReader.Percent.ToString(), MouseReader.Charging.ToString(), MouseReader.Connected.ToString(), (Updater.Available != null).ToString() });
+            var parts = new List<string> { x.ToString(), y.ToString(), w.ToString(), h.ToString(), light.ToString(), (Updater.Available != null).ToString() };
+            foreach (var d in items) parts.Add(d.P.Id + ":" + d.Percent + ":" + d.Charging + ":" + d.Connected);
+            string key = string.Join("|", parts.ToArray());
             if (!force && key == lastKey) return;
             lastKey = key;
 
-            using (var bmp = Render(w, h)) SetBitmap(bmp, x, y);
+            using (var bmp = Render(w, h, items)) SetBitmap(bmp, x, y);
         }
 
-        Bitmap Render(int w, int h)
+        Bitmap Render(int w, int h, List<DeviceState> items)
         {
             var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(bmp))
+            using (var font = MakeFont())
             {
                 g.Clear(Color.FromArgb(1, 0, 0, 0)); // almost invisible, but catches clicks
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-
-                int pct = MouseReader.Percent;
-                bool charging = MouseReader.Charging;
-                bool fresh = MouseReader.Connected;
-
-                Color fg = light ? Color.FromArgb(28, 28, 28) : Color.FromArgb(245, 245, 245);
-                Color col = fg;
-                if (pct >= 0 && charging) col = light ? Color.FromArgb(16, 124, 56) : Color.FromArgb(108, 220, 140);
-                else if (pct >= 0 && pct <= 20) col = light ? Color.FromArgb(196, 43, 28) : Color.FromArgb(255, 105, 95);
-                int alpha = (fresh && pct >= 0) ? 255 : 130;
-                col = Color.FromArgb(alpha, col);
-
-                // minimal mouse icon, filled from the bottom according to charge
-                float ih = h * 0.42f, iw = ih * 0.64f;
-                float ix = 4 * scale, iy = (h - ih) / 2f;
                 float stroke = Math.Max(1.3f, 1.5f * scale);
-                using (var body = RoundRect(ix, iy, iw, ih, iw / 2f))
+                float x = 4 * scale;
+                bool first = true;
+
+                foreach (var d in items)
                 {
-                    if (pct > 0)
+                    int pct = d.Percent;
+                    bool charging = d.Charging;
+                    bool fresh = d.Connected;
+
+                    Color fg = light ? Color.FromArgb(28, 28, 28) : Color.FromArgb(245, 245, 245);
+                    Color col = fg;
+                    if (pct >= 0 && charging) col = light ? Color.FromArgb(16, 124, 56) : Color.FromArgb(108, 220, 140);
+                    else if (pct >= 0 && pct <= 20) col = light ? Color.FromArgb(196, 43, 28) : Color.FromArgb(255, 105, 95);
+                    int alpha = (fresh && pct >= 0) ? 255 : 130;
+                    col = Color.FromArgb(alpha, col);
+
+                    float iw, ih; IconSize(d.P.Type, h, out iw, out ih);
+                    float ix = x, iy = (h - ih) / 2f;
+                    DrawIcon(g, d.P.Type, ix, iy, iw, ih, pct, col, alpha, stroke);
+
+                    // update available: small blue dot at the top-right of the first icon
+                    if (first && Updater.Available != null)
                     {
-                        var oldClip = g.Clip;
-                        g.SetClip(body);
-                        float fillH = ih * pct / 100f;
-                        using (var br = new SolidBrush(Color.FromArgb(alpha * 90 / 255, col)))
-                            g.FillRectangle(br, ix, iy + ih - fillH, iw, fillH);
-                        g.Clip = oldClip;
+                        float dd = 5.5f * scale;
+                        using (var br = new SolidBrush(Color.FromArgb(255, 60, 150, 255)))
+                            g.FillEllipse(br, ix + iw - dd * 0.4f, iy - dd * 0.5f, dd, dd);
                     }
-                    using (var pen = new Pen(col, stroke)) g.DrawPath(pen, body);
-                }
-                using (var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                    g.DrawLine(pen, ix + iw / 2f, iy + ih * 0.14f, ix + iw / 2f, iy + ih * 0.32f);
+                    first = false;
 
-                // update available: small blue dot at the top-right of the mouse icon
-                if (Updater.Available != null)
-                {
-                    float d = 5.5f * scale;
-                    using (var br = new SolidBrush(Color.FromArgb(255, 60, 150, 255)))
-                        g.FillEllipse(br, ix + iw - d * 0.4f, iy - d * 0.5f, d, d);
-                }
-
-                // percent text
-                string txt = pct < 0 ? "--" : pct + "%";
-                using (var font = new Font("Segoe UI Semibold", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var br = new SolidBrush(col))
-                {
-                    SizeF sz = g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic);
-                    float tx = ix + iw + 7 * scale;
-                    float ty = (h - sz.Height) / 2f;
-                    g.DrawString(txt, font, br, tx, ty, StringFormat.GenericTypographic);
-
-                    if (charging && pct >= 0)
+                    string txt = Label(d);
+                    using (var br = new SolidBrush(col))
                     {
-                        float bh = ih * 0.62f, bw = bh * 0.55f;
-                        float bx = tx + sz.Width + 4 * scale, by = (h - bh) / 2f;
-                        var bolt = new PointF[] {
-                            new PointF(bx + bw * 0.62f, by),
-                            new PointF(bx,              by + bh * 0.56f),
-                            new PointF(bx + bw * 0.45f, by + bh * 0.56f),
-                            new PointF(bx + bw * 0.36f, by + bh),
-                            new PointF(bx + bw,         by + bh * 0.42f),
-                            new PointF(bx + bw * 0.55f, by + bh * 0.42f) };
-                        g.FillPolygon(br, bolt);
+                        SizeF sz = g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic);
+                        float tx = ix + iw + 7 * scale;
+                        float ty = (h - sz.Height) / 2f;
+                        g.DrawString(txt, font, br, tx, ty, StringFormat.GenericTypographic);
+
+                        if (charging && pct >= 0)
+                        {
+                            float bh = BoltHeight(h), bw = bh * 0.55f;
+                            float bx = tx + sz.Width + 4 * scale, by = (h - bh) / 2f;
+                            var bolt = new PointF[] {
+                                new PointF(bx + bw * 0.62f, by),
+                                new PointF(bx,              by + bh * 0.56f),
+                                new PointF(bx + bw * 0.45f, by + bh * 0.56f),
+                                new PointF(bx + bw * 0.36f, by + bh),
+                                new PointF(bx + bw,         by + bh * 0.42f),
+                                new PointF(bx + bw * 0.55f, by + bh * 0.42f) };
+                            g.FillPolygon(br, bolt);
+                        }
                     }
+
+                    x += ItemWidth(g, font, d, h) + ItemGap;
                 }
             }
             return bmp;
+        }
+
+        // outline of the part of the icon that "fills up" with charge
+        static GraphicsPath IconBody(string type, float x, float y, float w, float h)
+        {
+            switch (type)
+            {
+                case "mouse": return RoundRect(x, y, w, h, w / 2f);
+                case "headset":
+                    {
+                        float cw = w * 0.28f, ch = h * 0.5f;
+                        var p = new GraphicsPath();
+                        using (var l = RoundRect(x, y + h - ch, cw, ch, cw * 0.4f)) p.AddPath(l, false);
+                        using (var r = RoundRect(x + w - cw, y + h - ch, cw, ch, cw * 0.4f)) p.AddPath(r, false);
+                        return p;
+                    }
+                case "keyboard": return RoundRect(x, y, w, h, h * 0.25f);
+                case "gamepad": return RoundRect(x, y, w, h, h * 0.5f);
+                default: return RoundRect(x, y, w, h, h * 0.22f);
+            }
+        }
+
+        void DrawIcon(Graphics g, string type, float x, float y, float w, float h, int pct, Color col, int alpha, float stroke)
+        {
+            using (var body = IconBody(type, x, y, w, h))
+            using (var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                if (pct > 0)
+                {
+                    RectangleF bb = body.GetBounds();
+                    var oldClip = g.Clip;
+                    g.SetClip(body);
+                    float fillH = bb.Height * pct / 100f;
+                    using (var br = new SolidBrush(Color.FromArgb(alpha * 90 / 255, col)))
+                        g.FillRectangle(br, bb.X, bb.Bottom - fillH, bb.Width, fillH);
+                    g.Clip = oldClip;
+                }
+                g.DrawPath(pen, body);
+
+                switch (type)
+                {
+                    case "mouse":
+                        g.DrawLine(pen, x + w / 2f, y + h * 0.14f, x + w / 2f, y + h * 0.32f);
+                        break;
+                    case "headset":
+                        {
+                            float cw = w * 0.28f, ch = h * 0.5f;
+                            g.DrawArc(pen, x + cw * 0.5f, y, w - cw, 2 * (h - ch), 180, 180);
+                        }
+                        break;
+                    case "keyboard":
+                        g.DrawLine(pen, x + w * 0.3f, y + h * 0.68f, x + w * 0.7f, y + h * 0.68f);
+                        break;
+                    case "gamepad":
+                        {
+                            float cx = x + w * 0.3f, cy = y + h * 0.5f, s = h * 0.2f;
+                            g.DrawLine(pen, cx - s, cy, cx + s, cy);
+                            g.DrawLine(pen, cx, cy - s, cx, cy + s);
+                        }
+                        break;
+                    default:
+                        g.DrawLine(pen, x + w + stroke * 1.5f, y + h * 0.32f, x + w + stroke * 1.5f, y + h * 0.68f);
+                        break;
+                }
+            }
         }
 
         static GraphicsPath RoundRect(float x, float y, float w, float h, float r)
@@ -983,7 +1299,7 @@ namespace BatLook
                     Native.SetProcessDPIAware();
                     Application.EnableVisualStyles();
                     bool first = Settings.FirstRun;
-                    Settings.LoadLast();
+                    Settings.MarkInstalled();
                     if (first) { try { Settings.Autostart = true; } catch { } }
                     Dbg.Log("=== start v" + Updater.Current + " os=" + Environment.OSVersion.Version + " args=" + string.Join(" ", args) + " screen=" + Screen.PrimaryScreen.Bounds + " work=" + Screen.PrimaryScreen.WorkingArea);
                     Application.ThreadException += (s, e) => Dbg.Log("UI exception: " + e.Exception);
