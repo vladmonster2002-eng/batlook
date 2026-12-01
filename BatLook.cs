@@ -45,7 +45,9 @@ namespace BatLook
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
-        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
         [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetParent(IntPtr child, IntPtr parent);
         [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int index);
@@ -307,7 +309,7 @@ namespace BatLook
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.2.1";
+        public const string Current = "1.3.0";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "build.bat", "uninstall.bat" };
 
@@ -412,7 +414,7 @@ namespace BatLook
         float scale = 1f;
         string lastKey = "";
         bool hiddenForFullscreen = false;
-        int themeCheck = 0;
+        DateTime lastThemeCheck = DateTime.MinValue;
         bool light = false;
         int offset = 0;              // user drag offset in pixels (negative = further left)
         bool dragging = false, dragMoved = false;
@@ -426,13 +428,10 @@ namespace BatLook
         readonly System.Windows.Forms.Timer updTimer = new System.Windows.Forms.Timer();
         bool updating = false;
 
-        // embedded mode: the widget becomes a child window of the taskbar, so it is always drawn with it
-        // (stays visible over the Start menu, disappears instantly when a fullscreen window covers the taskbar).
-        // Needs an exe manifest declaring Windows 8+ (layered child windows), hence EmbedAllowed.
-        public static bool EmbedAllowed = false;
-        IntPtr trayHost = IntPtr.Zero;
-        bool Embedded { get { return trayHost != IntPtr.Zero; } }
-        int embedDraws = 0;
+        IntPtr lastAppWindow = IntPtr.Zero;   // last normal app window that was active (to return focus after Start)
+        bool prevFgWasStart = false;
+        Native.WinEventProc locProc;
+        IntPtr locHook = IntPtr.Zero;
         Action onMouseChanged, onUpdateChanged;
 
         public Widget()
@@ -532,57 +531,8 @@ namespace BatLook
             MouseReader.Changed -= onMouseChanged;
             Updater.Changed -= onUpdateChanged;
             if (fgHook != IntPtr.Zero) { Native.UnhookWinEvent(fgHook); fgHook = IntPtr.Zero; }
+            if (locHook != IntPtr.Zero) { Native.UnhookWinEvent(locHook); locHook = IntPtr.Zero; }
             base.Dispose(disposing);
-        }
-
-        void Unembed()
-        {
-            Dbg.Log("Unembed: falling back to overlay");
-            EmbedAllowed = false;
-            if (!Embedded) return;
-            Native.SetParent(Handle, IntPtr.Zero);
-            int style = Native.GetWindowLong(Handle, -16);
-            Native.SetWindowLong(Handle, -16, (style & ~0x40000000 /*CHILD*/) | unchecked((int)0x80000000) /*POPUP*/);
-            Native.SetWindowLong(Handle, -20, Native.GetWindowLong(Handle, -20) | 0x00000008 /*TOPMOST*/);
-            trayHost = IntPtr.Zero;
-            lastKey = "";
-            Native.ShowWindow(Handle, 4);
-            Native.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-        }
-
-        void TryEmbed()
-        {
-            if (!EmbedAllowed) return;
-            IntPtr tb = Native.FindWindow("Shell_TrayWnd", null);
-            if (tb == IntPtr.Zero) return;
-            if (trayHost == tb && Native.GetParent(Handle) == tb) return;
-
-            const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
-            int origStyle = Native.GetWindowLong(Handle, GWL_STYLE);
-            int origEx = Native.GetWindowLong(Handle, GWL_EXSTYLE);
-            Native.SetWindowLong(Handle, GWL_STYLE, (origStyle & ~unchecked((int)0x80000000) /*POPUP*/) | 0x40000000 /*CHILD*/);
-            Native.SetWindowLong(Handle, GWL_EXSTYLE, origEx & ~0x00000008 /*TOPMOST*/);
-
-            IntPtr prev = Native.SetParent(Handle, tb);
-            int spErr = Marshal.GetLastWin32Error();
-            Dbg.Log("TryEmbed: tray=" + Dbg.Cls(tb) + " rect=" + Dbg.Rect(tb) + " setParentPrev=0x" + prev.ToString("X") + " err=" + spErr +
-                    " parentNow=" + Dbg.Cls(Native.GetParent(Handle)) + " style=0x" + origStyle.ToString("X") + " ex=0x" + origEx.ToString("X"));
-            if (Native.GetParent(Handle) == tb)
-            {
-                trayHost = tb;
-                if (hiddenForFullscreen) hiddenForFullscreen = false;
-                lastKey = "";
-                Redraw(true);
-                Native.ShowWindow(Handle, 4);
-            }
-            else
-            {
-                // couldn't attach to the taskbar -> restore the normal overlay window
-                Native.SetWindowLong(Handle, GWL_STYLE, origStyle);
-                Native.SetWindowLong(Handle, GWL_EXSTYLE, origEx);
-                EmbedAllowed = false;
-                Dbg.Log("TryEmbed: failed, staying as overlay");
-            }
         }
 
         protected override CreateParams CreateParams
@@ -602,39 +552,30 @@ namespace BatLook
             base.OnLoad(e);
             light = Settings.LightTaskbar;
             Redraw(true);
-            TryEmbed();
             timer.Start();
             updTimer.Start();
             MouseReader.Start();
-            SelfHeal();
             ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(); });
 
             // react instantly when the active window changes (Start menu, alt-tab, games) instead of waiting for the timer
-            fgProc = (hook, ev, hwnd, idObj, idChild, thread, time) => { try { BeginInvoke((Action)Tick); } catch { } };
+            // out-of-context hooks are delivered on this (UI) thread
+            fgProc = (hook, ev, hwnd, idObj, idChild, thread, time) => { try { OnForeground(hwnd); } catch (Exception ex) { Dbg.Log("OnForeground: " + ex.Message); } };
             fgHook = Native.SetWinEventHook(3 /*EVENT_SYSTEM_FOREGROUND*/, 3, IntPtr.Zero, fgProc, 0, 0, 0 /*OUTOFCONTEXT*/);
+
+            // the active window changed size/position (e.g. a YouTube video going fullscreen) -> re-check immediately
+            locProc = (hook, ev, hwnd, idObj, idChild, thread, time) =>
+            {
+                if (idObj != 0 /*OBJID_WINDOW*/ || hwnd == IntPtr.Zero || hwnd == Handle) return;
+                if (hwnd != Native.GetForegroundWindow()) return;
+                try { Tick(); } catch { }
+            };
+            locHook = Native.SetWinEventHook(0x800B /*EVENT_OBJECT_LOCATIONCHANGE*/, 0x800B, IntPtr.Zero, locProc, 0, 0, 0);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             if (fgHook != IntPtr.Zero) { Native.UnhookWinEvent(fgHook); fgHook = IntPtr.Zero; }
             base.OnFormClosed(e);
-        }
-
-        // a build made by an older updater has no manifest -> rebuild once with the current updater
-        static bool healTried = false;
-        void SelfHeal()
-        {
-            if (EmbedAllowed || healTried) return;
-            healTried = true;
-            string marker = Path.Combine(Settings.DataDir, "heal_" + Updater.Current + ".txt");
-            if (File.Exists(marker)) return;
-            try { Directory.CreateDirectory(Settings.DataDir); File.WriteAllText(marker, DateTime.Now.ToString()); } catch { }
-            updating = true;
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                string err = Updater.Apply();
-                Ui(() => { if (err == null) Application.Exit(); else updating = false; });
-            });
         }
 
         void Ui(Action a)
@@ -708,16 +649,7 @@ namespace BatLook
 
         void Tick()
         {
-            if (++themeCheck >= 5) { themeCheck = 0; light = Settings.LightTaskbar; }
-
-            TryEmbed();
-            if (Embedded)
-            {
-                Redraw(false);
-                // stay above the taskbar's own content
-                Native.SetWindowPos(Handle, IntPtr.Zero /*HWND_TOP*/, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-                return;
-            }
+            if ((DateTime.Now - lastThemeCheck).TotalSeconds >= 3) { lastThemeCheck = DateTime.Now; light = Settings.LightTaskbar; }
 
             bool fs = ForegroundIsFullscreen();
             if (fs && !hiddenForFullscreen) { Native.ShowWindow(Handle, 0); hiddenForFullscreen = true; }
@@ -738,6 +670,88 @@ namespace BatLook
         static readonly string[] ShellProcesses = {
             "explorer", "startmenuexperiencehost", "searchhost", "searchapp", "shellexperiencehost", "shellhost", "textinputhost" };
 
+        // ---- shell window detection (cached per window handle: process lookup is relatively slow)
+        readonly System.Collections.Generic.Dictionary<IntPtr, string> procCache = new System.Collections.Generic.Dictionary<IntPtr, string>();
+
+        static string ClassOf(IntPtr h)
+        {
+            var sb = new StringBuilder(128); Native.GetClassName(h, sb, 128); return sb.ToString();
+        }
+
+        string ProcessOf(IntPtr h)
+        {
+            string name;
+            if (procCache.TryGetValue(h, out name)) return name;
+            name = "";
+            try
+            {
+                uint pid; Native.GetWindowThreadProcessId(h, out pid);
+                using (var pr = Process.GetProcessById((int)pid)) name = pr.ProcessName.ToLowerInvariant();
+            }
+            catch { }
+            if (procCache.Count > 300) procCache.Clear();
+            procCache[h] = name;
+            return name;
+        }
+
+        bool IsShellWindow(IntPtr h)
+        {
+            return Array.IndexOf(ShellClasses, ClassOf(h)) >= 0 || Array.IndexOf(ShellProcesses, ProcessOf(h)) >= 0;
+        }
+
+        bool IsStartSurface(IntPtr h)
+        {
+            string p = ProcessOf(h);
+            return p == "startmenuexperiencehost" || p == "searchhost" || p == "searchapp";
+        }
+
+        bool IsOwnWindow(IntPtr h)
+        {
+            return h == Handle || (menu.IsHandleCreated && h == menu.Handle);
+        }
+
+        void OnForeground(IntPtr hwnd)
+        {
+            if (hwnd != IntPtr.Zero && !IsOwnWindow(hwnd))
+            {
+                bool start = IsStartSurface(hwnd);
+                if (ClassOf(hwnd) == "Shell_TrayWnd" && prevFgWasStart)
+                    RestoreFocusSoon();   // Start was closed by a click on the taskbar
+                else if (!start && Native.IsWindowVisible(hwnd) && !IsShellWindow(hwnd))
+                    lastAppWindow = hwnd;
+                prevFgWasStart = start;
+            }
+            Tick();
+        }
+
+        // After Start is closed with the mouse, Windows leaves the taskbar active and lifted above every normal window
+        // (our widget included) until something else is activated. Closing Start with the Win key returns focus
+        // to the previous app — do the same thing here.
+        void RestoreFocusSoon()
+        {
+            var t = new System.Windows.Forms.Timer { Interval = 150 };
+            t.Tick += (s, e) =>
+            {
+                t.Stop(); t.Dispose();
+                IntPtr fg = Native.GetForegroundWindow();
+                if (ClassOf(fg) != "Shell_TrayWnd") return;   // user already opened something else (flyout, app)
+                IntPtr target = lastAppWindow;
+                if (target == IntPtr.Zero || !Native.IsWindow(target) || !Native.IsWindowVisible(target) || Native.IsIconic(target))
+                    target = Native.FindWindow("Progman", null);
+                if (target == IntPtr.Zero) return;
+
+                uint pid;
+                uint fgThread = Native.GetWindowThreadProcessId(fg, out pid);
+                uint me = Native.GetCurrentThreadId();
+                bool attached = fgThread != 0 && fgThread != me && Native.AttachThreadInput(me, fgThread, true);
+                Native.SetForegroundWindow(target);
+                if (attached) Native.AttachThreadInput(me, fgThread, false);
+                Dbg.Log("Start closed by mouse -> focus returned to " + Dbg.Cls(target) + ", now fg=" + Dbg.Cls(Native.GetForegroundWindow()));
+                Tick();
+            };
+            t.Start();
+        }
+
         bool ForegroundIsFullscreen()
         {
             // Windows' own answer first: a Direct3D game in exclusive fullscreen
@@ -745,30 +759,19 @@ namespace BatLook
             if (Native.SHQueryUserNotificationState(out quns) == 0 && quns == 3 /*QUNS_RUNNING_D3D_FULL_SCREEN*/) return true;
 
             IntPtr fg = Native.GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == Handle) return false;
-            if (menu.IsHandleCreated && fg == menu.Handle) return false;
+            if (fg == IntPtr.Zero || IsOwnWindow(fg)) return false;
             if (!Native.IsWindowVisible(fg)) return false;
 
-            // the Start menu and other shell surfaces stay "foreground" but cloaked (invisible) after closing by mouse
+            // shell surfaces (Start, search...) can stay "foreground" while cloaked (invisible)
             int cloaked;
             if (Native.DwmGetWindowAttribute(fg, 14 /*DWMWA_CLOAKED*/, out cloaked, 4) == 0 && cloaked != 0) return false;
-
-            var sb = new StringBuilder(128);
-            Native.GetClassName(fg, sb, 128);
-            if (Array.IndexOf(ShellClasses, sb.ToString()) >= 0) return false;
-
-            try
-            {
-                uint pid; Native.GetWindowThreadProcessId(fg, out pid);
-                using (var pr = System.Diagnostics.Process.GetProcessById((int)pid))
-                    if (Array.IndexOf(ShellProcesses, pr.ProcessName.ToLowerInvariant()) >= 0) return false;
-            }
-            catch { }
 
             Native.RECT r;
             if (!Native.GetWindowRect(fg, out r)) return false;
             Rectangle b = Screen.PrimaryScreen.Bounds;
-            return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+            if (!(r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom)) return false;
+
+            return !IsShellWindow(fg);
         }
 
         // left edge of the notification area (the "^" chevron), or -1 if not found
@@ -928,30 +931,7 @@ namespace BatLook
                 var src = new Native.POINT(0, 0);
                 var dst = new Native.POINT(x, y);
                 var blend = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
-                if (Embedded)
-                {
-                    Native.ScreenToClient(trayHost, ref dst);
-                    Native.SetWindowPos(Handle, IntPtr.Zero /*HWND_TOP*/, dst.x, dst.y, size.cx, size.cy, 0x0010 /*NOACTIVATE*/ | 0x0040 /*SHOWWINDOW*/);
-                    bool ok = Native.UpdateLayeredWindowNoMove(Handle, IntPtr.Zero, IntPtr.Zero, ref size, memDc, ref src, 0, ref blend, 2);
-                    int ulwErr = Marshal.GetLastWin32Error();
-                    if (embedDraws < 6)
-                    {
-                        embedDraws++;
-                        var c = new Native.POINT(x + size.cx / 2, y + size.cy / 2);
-                        IntPtr hit = Native.WindowFromPoint(c);
-                        Dbg.Log("Draw#" + embedDraws + " screen=" + x + "," + y + " client=" + dst.x + "," + dst.y + " size=" + size.cx + "x" + size.cy +
-                                " ULW=" + ok + " err=" + ulwErr + " myRect=" + Dbg.Rect(Handle) + " visible=" + Native.IsWindowVisible(Handle) +
-                                " parent=" + Dbg.Cls(Native.GetParent(Handle)) + " hitAtCenter=" + Dbg.Cls(hit));
-                        if (ok && hit != Handle && embedDraws >= 2)
-                        {
-                            Dbg.Log("Widget is covered by " + Dbg.Cls(hit) + " -> fallback");
-                            Unembed();
-                        }
-                    }
-                    if (!ok) Unembed();   // layered child windows not supported here -> fall back to a normal overlay
-                }
-                else
-                    Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
+                Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
             }
             finally
             {
@@ -1005,9 +985,7 @@ namespace BatLook
                     bool first = Settings.FirstRun;
                     Settings.LoadLast();
                     if (first) { try { Settings.Autostart = true; } catch { } }
-                    Widget.EmbedAllowed = File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "BatLook.manifest"));
-                    Dbg.Log("=== start v" + Updater.Current + " os=" + Environment.OSVersion.Version + " embedAllowed=" + Widget.EmbedAllowed +
-                            " args=" + string.Join(" ", args) + " screen=" + Screen.PrimaryScreen.Bounds + " work=" + Screen.PrimaryScreen.WorkingArea);
+                    Dbg.Log("=== start v" + Updater.Current + " os=" + Environment.OSVersion.Version + " args=" + string.Join(" ", args) + " screen=" + Screen.PrimaryScreen.Bounds + " work=" + Screen.PrimaryScreen.WorkingArea);
                     Application.ThreadException += (s, e) => Dbg.Log("UI exception: " + e.Exception);
                     AppDomain.CurrentDomain.UnhandledException += (s, e) => Dbg.Log("FATAL: " + e.ExceptionObject);
                     Application.Run(new AppContext());
