@@ -3,7 +3,9 @@ cd /d "%~dp0"
 taskkill /im BatLook.exe /f >nul 2>&1
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 if not exist "%CSC%" set CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe
-"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /out:BatLook.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll BatLook.cs > build_log.txt 2>&1
+set MANIFEST=
+if exist BatLook.manifest set MANIFEST=/win32manifest:BatLook.manifest
+"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 %MANIFEST% /out:BatLook.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll BatLook.cs > build_log.txt 2>&1
 if errorlevel 1 (
   type build_log.txt
   echo.

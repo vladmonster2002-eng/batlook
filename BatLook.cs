@@ -44,6 +44,15 @@ namespace BatLook
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+        [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int index);
+        [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hWnd, int index, int value);
+        [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hWnd, ref POINT p);
+        [DllImport("user32.dll", EntryPoint = "UpdateLayeredWindow", SetLastError = true)]
+        public static extern bool UpdateLayeredWindowNoMove(IntPtr hwnd, IntPtr hdcDst, IntPtr pptDst, ref SIZE psize,
+            IntPtr hdcSrc, ref POINT pprSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
@@ -91,8 +100,12 @@ namespace BatLook
         public static DateTime LastUpdate = DateTime.MinValue;
         public static event Action Changed;
 
+        static bool started = false;
+
         public static void Start()
         {
+            if (started) return;
+            started = true;
             var t = new Thread(Loop); t.IsBackground = true; t.Start();
         }
 
@@ -259,9 +272,9 @@ namespace BatLook
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.1.0";
+        public const string Current = "1.2.0";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
-        static readonly string[] Files = { "BatLook.cs", "build.bat", "uninstall.bat" };
+        static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "build.bat", "uninstall.bat" };
 
         public static volatile string Available;   // newer version on GitHub, or null
         public static event Action Changed;
@@ -322,7 +335,7 @@ namespace BatLook
                 if (csc == null) return "Не найден компилятор C# (.NET Framework 4).";
                 string newExe = Path.Combine(tmp, "BatLook.exe");
                 var psi = new ProcessStartInfo(csc,
-                    "/nologo /target:winexe /optimize+ /codepage:65001 /out:\"" + newExe + "\" /r:System.Windows.Forms.dll /r:System.Drawing.dll \"" + Path.Combine(tmp, "BatLook.cs") + "\"");
+                    "/nologo /target:winexe /optimize+ /codepage:65001 /win32manifest:\"" + Path.Combine(tmp, "BatLook.manifest") + "\" /out:\"" + newExe + "\" /r:System.Windows.Forms.dll /r:System.Drawing.dll \"" + Path.Combine(tmp, "BatLook.cs") + "\"");
                 psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
                 psi.WorkingDirectory = tmp;
                 using (var p = Process.Start(psi))
@@ -378,6 +391,14 @@ namespace BatLook
         readonly System.Windows.Forms.Timer updTimer = new System.Windows.Forms.Timer();
         bool updating = false;
 
+        // embedded mode: the widget becomes a child window of the taskbar, so it is always drawn with it
+        // (stays visible over the Start menu, disappears instantly when a fullscreen window covers the taskbar).
+        // Needs an exe manifest declaring Windows 8+ (layered child windows), hence EmbedAllowed.
+        public static bool EmbedAllowed = false;
+        IntPtr trayHost = IntPtr.Zero;
+        bool Embedded { get { return trayHost != IntPtr.Zero; } }
+        Action onMouseChanged, onUpdateChanged;
+
         public Widget()
         {
             FormBorderStyle = FormBorderStyle.None;
@@ -409,7 +430,8 @@ namespace BatLook
             menu.Items.AddRange(new ToolStripItem[] { infoItem, updateItem, new ToolStripSeparator(), autoItem, resetItem, checkItem,
                 new ToolStripSeparator(), exitItem, uninstallItem });
 
-            Updater.Changed += () => Ui(() => Redraw(true));
+            onUpdateChanged = () => Ui(() => Redraw(true));
+            Updater.Changed += onUpdateChanged;
             updTimer.Interval = 8000;   // first check shortly after start, then every 3 hours
             updTimer.Tick += (s, e) => { updTimer.Interval = 3 * 60 * 60 * 1000; Updater.CheckAsync(null); };
 
@@ -454,7 +476,7 @@ namespace BatLook
             };
             menu.Closed += (s, e) => { lastMenuClose = DateTime.Now; menuWatch.Stop(); };
 
-            MouseReader.Changed += () =>
+            onMouseChanged = () =>
             {
                 try
                 {
@@ -466,6 +488,58 @@ namespace BatLook
                 }
                 catch { }
             };
+            MouseReader.Changed += onMouseChanged;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            MouseReader.Changed -= onMouseChanged;
+            Updater.Changed -= onUpdateChanged;
+            if (fgHook != IntPtr.Zero) { Native.UnhookWinEvent(fgHook); fgHook = IntPtr.Zero; }
+            base.Dispose(disposing);
+        }
+
+        void Unembed()
+        {
+            EmbedAllowed = false;
+            if (!Embedded) return;
+            Native.SetParent(Handle, IntPtr.Zero);
+            int style = Native.GetWindowLong(Handle, -16);
+            Native.SetWindowLong(Handle, -16, (style & ~0x40000000 /*CHILD*/) | unchecked((int)0x80000000) /*POPUP*/);
+            Native.SetWindowLong(Handle, -20, Native.GetWindowLong(Handle, -20) | 0x00000008 /*TOPMOST*/);
+            trayHost = IntPtr.Zero;
+            lastKey = "";
+        }
+
+        void TryEmbed()
+        {
+            if (!EmbedAllowed) return;
+            IntPtr tb = Native.FindWindow("Shell_TrayWnd", null);
+            if (tb == IntPtr.Zero) return;
+            if (trayHost == tb && Native.GetParent(Handle) == tb) return;
+
+            const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
+            int origStyle = Native.GetWindowLong(Handle, GWL_STYLE);
+            int origEx = Native.GetWindowLong(Handle, GWL_EXSTYLE);
+            Native.SetWindowLong(Handle, GWL_STYLE, (origStyle & ~unchecked((int)0x80000000) /*POPUP*/) | 0x40000000 /*CHILD*/);
+            Native.SetWindowLong(Handle, GWL_EXSTYLE, origEx & ~0x00000008 /*TOPMOST*/);
+
+            Native.SetParent(Handle, tb);
+            if (Native.GetParent(Handle) == tb)
+            {
+                trayHost = tb;
+                if (hiddenForFullscreen) hiddenForFullscreen = false;
+                lastKey = "";
+                Redraw(true);
+                Native.ShowWindow(Handle, 4);
+            }
+            else
+            {
+                // couldn't attach to the taskbar -> restore the normal overlay window
+                Native.SetWindowLong(Handle, GWL_STYLE, origStyle);
+                Native.SetWindowLong(Handle, GWL_EXSTYLE, origEx);
+                EmbedAllowed = false;
+            }
         }
 
         protected override CreateParams CreateParams
@@ -485,9 +559,11 @@ namespace BatLook
             base.OnLoad(e);
             light = Settings.LightTaskbar;
             Redraw(true);
+            TryEmbed();
             timer.Start();
             updTimer.Start();
             MouseReader.Start();
+            SelfHeal();
             ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(); });
 
             // react instantly when the active window changes (Start menu, alt-tab, games) instead of waiting for the timer
@@ -497,8 +573,25 @@ namespace BatLook
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            if (fgHook != IntPtr.Zero) Native.UnhookWinEvent(fgHook);
+            if (fgHook != IntPtr.Zero) { Native.UnhookWinEvent(fgHook); fgHook = IntPtr.Zero; }
             base.OnFormClosed(e);
+        }
+
+        // a build made by an older updater has no manifest -> rebuild once with the current updater
+        static bool healTried = false;
+        void SelfHeal()
+        {
+            if (EmbedAllowed || healTried) return;
+            healTried = true;
+            string marker = Path.Combine(Settings.DataDir, "heal_" + Updater.Current + ".txt");
+            if (File.Exists(marker)) return;
+            try { Directory.CreateDirectory(Settings.DataDir); File.WriteAllText(marker, DateTime.Now.ToString()); } catch { }
+            updating = true;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string err = Updater.Apply();
+                Ui(() => { if (err == null) Application.Exit(); else updating = false; });
+            });
         }
 
         void Ui(Action a)
@@ -573,6 +666,15 @@ namespace BatLook
         void Tick()
         {
             if (++themeCheck >= 5) { themeCheck = 0; light = Settings.LightTaskbar; }
+
+            TryEmbed();
+            if (Embedded)
+            {
+                Redraw(false);
+                // stay above the taskbar's own content
+                Native.SetWindowPos(Handle, IntPtr.Zero /*HWND_TOP*/, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                return;
+            }
 
             bool fs = ForegroundIsFullscreen();
             if (fs && !hiddenForFullscreen) { Native.ShowWindow(Handle, 0); hiddenForFullscreen = true; }
@@ -783,7 +885,15 @@ namespace BatLook
                 var src = new Native.POINT(0, 0);
                 var dst = new Native.POINT(x, y);
                 var blend = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
-                Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
+                if (Embedded)
+                {
+                    Native.ScreenToClient(trayHost, ref dst);
+                    Native.SetWindowPos(Handle, IntPtr.Zero /*HWND_TOP*/, dst.x, dst.y, size.cx, size.cy, 0x0010 /*NOACTIVATE*/ | 0x0040 /*SHOWWINDOW*/);
+                    if (!Native.UpdateLayeredWindowNoMove(Handle, IntPtr.Zero, IntPtr.Zero, ref size, memDc, ref src, 0, ref blend, 2))
+                        Unembed();   // layered child windows not supported here -> fall back to a normal overlay
+                }
+                else
+                    Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
             }
             finally
             {
@@ -792,6 +902,29 @@ namespace BatLook
                 Native.DeleteDC(memDc);
             }
         }
+    }
+
+    // keeps the app alive and recreates the widget if Windows destroys it (e.g. Explorer restarts and takes the taskbar with it)
+    class AppContext : ApplicationContext
+    {
+        Widget w;
+        readonly System.Windows.Forms.Timer dog = new System.Windows.Forms.Timer();
+
+        public AppContext()
+        {
+            Create();
+            dog.Interval = 2000;
+            dog.Tick += (s, e) =>
+            {
+                bool alive = w != null && !w.IsDisposed && w.IsHandleCreated && Native.IsWindow(w.Handle);
+                if (alive) return;
+                try { if (w != null && !w.IsDisposed) w.Dispose(); } catch { }
+                Create();
+            };
+            dog.Start();
+        }
+
+        void Create() { w = new Widget(); w.Show(); }
     }
 
     static class Program
@@ -814,7 +947,8 @@ namespace BatLook
                     bool first = Settings.FirstRun;
                     Settings.LoadLast();
                     if (first) { try { Settings.Autostart = true; } catch { } }
-                    Application.Run(new Widget());
+                    Widget.EmbedAllowed = File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "BatLook.manifest"));
+                    Application.Run(new AppContext());
                 }
                 finally { try { m.ReleaseMutex(); } catch { } }
             }
