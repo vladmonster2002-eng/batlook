@@ -91,6 +91,7 @@ namespace BatLook
         public static extern bool SetupDiGetDeviceInstanceId(IntPtr set, ref SP_DEVINFO_DATA d, StringBuilder id, int size, out int required);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool ReadFile(SafeFileHandle h, byte[] buf, int len, out int read, IntPtr ov);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool WriteFile(SafeFileHandle h, byte[] buf, int len, out int written, IntPtr ov);
         [StructLayout(LayoutKind.Sequential)] public struct HIDD_ATTRIBUTES { public int Size; public ushort VendorID; public ushort ProductID; public ushort VersionNumber; }
         [DllImport("hid.dll")] public static extern bool HidD_GetAttributes(SafeFileHandle h, ref HIDD_ATTRIBUTES a);
         [DllImport("hid.dll")] public static extern bool HidD_GetProductString(SafeFileHandle h, byte[] buf, int len);
@@ -128,7 +129,8 @@ namespace BatLook
     class Profile
     {
         public string Id = "", Name = "", Type = "other", Protocol = "push";
-        public ushort Vid, Pid;
+        public ushort Vid, Pid;                              // Pid = first of Pids (for display)
+        public List<ushort> Pids = new List<ushort>();      // one profile can cover several product IDs
         public int UsagePage = -1;          // HID usage page of the collection to listen to (-1 = any)
         public int InputLen = 0;            // expected input report length (0 = any)
         public string Iface = "";           // fallback: substring of the device path, e.g. "mi_02&col03"
@@ -136,10 +138,29 @@ namespace BatLook
         public int PercentByte = -1;
         public int ChargingByte = -1, ChargingMask = 0;
         public int MaxValue = 100;          // raw value that means 100%
+        public int[] ChargingMatch = null;  // charging flag comes in a different report (null = same report)
+        public int[] ChargingValues = null; // exact byte values meaning "charging" (instead of a bit mask)
+        public int OfflineByte = -1, OfflineValue = 0;   // e.g. "headset off" while the dongle is plugged in
+
+        // protocol = request: the app asks, the device answers
+        public List<byte[]> Requests = new List<byte[]>();   // first byte = report ID
+        public string RequestVia = "output";                 // output | feature
+        public int PollSeconds = 60;
+
+        // bytes needed in the percentage report
+        public int PercentLength
+        {
+            get
+            {
+                int n = Math.Max(Math.Max(Match.Length, PercentByte + 1), OfflineByte + 1);
+                if (ChargingMatch == null) n = Math.Max(n, ChargingByte + 1);
+                return n;
+            }
+        }
 
         public int MinLength
         {
-            get { return Math.Max(Math.Max(Match.Length, PercentByte + 1), ChargingByte + 1); }
+            get { return Math.Max(PercentLength, ChargingByte + 1); }
         }
 
         public override string ToString() { return Id + " (" + Vid.ToString("X4") + ":" + Pid.ToString("X4") + ")"; }
@@ -188,6 +209,22 @@ charging_mask = 02
         }
 
         static int Hex(string s) { return Convert.ToInt32(s.Trim(), 16); }
+
+        static int[] Pattern(string val)
+        {
+            var parts = val.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var r = new int[parts.Length];
+            for (int i = 0; i < parts.Length; i++) r[i] = parts[i] == "??" ? -1 : Hex(parts[i]);
+            return r;
+        }
+
+        static byte[] Bytes(string val)
+        {
+            var parts = val.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var r = new byte[parts.Length];
+            for (int i = 0; i < parts.Length; i++) r[i] = (byte)Hex(parts[i]);
+            return r;
+        }
 
         // writes/replaces one [id] section in the user's profiles.ini
         public static void SaveUser(string id, string ini)
@@ -241,15 +278,23 @@ charging_mask = 02
                         case "type": cur.Type = val.ToLowerInvariant(); break;
                         case "protocol": cur.Protocol = val.ToLowerInvariant(); break;
                         case "vid": cur.Vid = (ushort)Hex(val); break;
-                        case "pid": cur.Pid = (ushort)Hex(val); break;
+                        case "pid":
+                            foreach (var part in val.Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries)) cur.Pids.Add((ushort)Hex(part));
+                            if (cur.Pids.Count > 0) cur.Pid = cur.Pids[0];
+                            break;
+                        case "charging_values": cur.ChargingValues = Pattern(val); break;
                         case "usage_page": cur.UsagePage = Hex(val); break;
                         case "input_len": cur.InputLen = int.Parse(val); break;
                         case "interface": cur.Iface = val.ToLowerInvariant(); break;
-                        case "match":
-                            var parts = val.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                            cur.Match = new int[parts.Length];
-                            for (int i = 0; i < parts.Length; i++) cur.Match[i] = parts[i] == "??" ? -1 : Hex(parts[i]);
-                            break;
+                        case "match": cur.Match = Pattern(val); break;
+                        case "charging_match": cur.ChargingMatch = Pattern(val); break;
+                        case "offline_byte": cur.OfflineByte = int.Parse(val); break;
+                        case "offline_value": cur.OfflineValue = Hex(val); break;
+                        case "request":
+                        case "request2":
+                        case "request3": cur.Requests.Add(Bytes(val)); break;
+                        case "request_via": cur.RequestVia = val.ToLowerInvariant(); break;
+                        case "poll_seconds": cur.PollSeconds = Math.Max(10, int.Parse(val)); break;
                         case "percent_byte": cur.PercentByte = int.Parse(val); break;
                         case "charging_byte": cur.ChargingByte = int.Parse(val); break;
                         case "charging_mask": cur.ChargingMask = Hex(val); break;
@@ -264,7 +309,8 @@ charging_mask = 02
 
         static bool Valid(Profile p, string source)
         {
-            bool ok = p.Id.Length > 0 && p.Vid != 0 && p.Protocol == "push" && p.PercentByte >= 0 && p.MaxValue > 0;
+            bool proto = p.Protocol == "push" || (p.Protocol == "request" && p.Requests.Count > 0);
+            bool ok = p.Id.Length > 0 && p.Vid != 0 && p.Pids.Count > 0 && proto && p.PercentByte >= 0 && p.MaxValue > 0;
             if (!ok) Dbg.Log(source + ": profile [" + p.Id + "] skipped (incomplete or unsupported protocol '" + p.Protocol + "')");
             if (p.Name.Length == 0) p.Name = p.Id;
             return ok;
@@ -379,31 +425,56 @@ charging_mask = 02
         static void Loop(DeviceState d)
         {
             var p = d.P;
+            bool request = p.Protocol == "request";
             while (true)
             {
                 try
                 {
-                    int len;
-                    string path = FindPath(p, out len);
+                    int len, outLen, featLen;
+                    string path = FindPath(p, out len, out outLen, out featLen);
                     if (path != null)
                     {
                         using (var h = Native.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
                         {
                             if (!h.IsInvalid)
                             {
-                                d.Connected = true; Fire();
-                                var buf = new byte[Math.Max(Math.Max(len, p.MinLength), 1)];
-                                while (true)
+                                // push devices: the dongle is there = connected; request devices: only once they answer
+                                if (!request) { d.Connected = true; Fire(); }
+                                var alive = new bool[] { true };
+                                if (request)
                                 {
-                                    int n;
-                                    if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
-                                    int pct; bool chg;
-                                    if (TryParse(p, buf, n, out pct, out chg))
+                                    string wpath = path; int ol = outLen, fl = featLen;
+                                    var wt = new Thread(() => RequestLoop(d, wpath, ol, fl, alive)); wt.IsBackground = true; wt.Start();
+                                }
+                                try
+                                {
+                                    var buf = new byte[Math.Max(Math.Max(len, p.MinLength), 1)];
+                                    while (true)
                                     {
-                                        d.Percent = pct; d.Charging = chg; d.LastUpdate = DateTime.Now;
-                                        Fire();
+                                        int n;
+                                        if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
+                                        int pct; bool chg, off;
+                                        int kind = Interpret(p, buf, n, out pct, out chg, out off);
+                                        if (kind == 1 && off)
+                                        {
+                                            if (d.Connected) { d.Connected = false; Fire(); }
+                                        }
+                                        else if (kind == 1)
+                                        {
+                                            d.Percent = pct;
+                                            if (p.ChargingByte >= 0 && p.ChargingMatch == null) d.Charging = chg;
+                                            d.Connected = true;
+                                            d.LastUpdate = DateTime.Now;
+                                            Fire();
+                                        }
+                                        else if (kind == 2 && d.Charging != chg)
+                                        {
+                                            d.Charging = chg;
+                                            Fire();
+                                        }
                                     }
                                 }
+                                finally { alive[0] = false; }
                             }
                         }
                     }
@@ -414,24 +485,91 @@ charging_mask = 02
             }
         }
 
-        public static bool TryParse(Profile p, byte[] buf, int n, out int pct, out bool charging)
+        // protocol = request: periodically sends the profile's (read-only) battery queries
+        static void RequestLoop(DeviceState d, string path, int outLen, int featLen, bool[] alive)
         {
-            pct = -1; charging = false;
-            if (n < p.MinLength) return false;
-            for (int i = 0; i < p.Match.Length; i++)
-                if (p.Match[i] >= 0 && buf[i] != p.Match[i]) return false;
-            int raw = buf[p.PercentByte];
-            if (raw > p.MaxValue) return false;
-            pct = p.MaxValue == 100 ? raw : (int)Math.Round(raw * 100.0 / p.MaxValue);
-            if (p.ChargingByte >= 0) charging = (buf[p.ChargingByte] & p.ChargingMask) != 0;
+            var p = d.P;
+            Thread.Sleep(800);
+            while (alive[0])
+            {
+                foreach (var req in p.Requests)
+                {
+                    if (!alive[0]) return;
+                    SendRequest(p, path, req, outLen, featLen);
+                    Thread.Sleep(300);
+                }
+                for (int i = 0; i < p.PollSeconds * 10 && alive[0]; i++) Thread.Sleep(100);
+                // no answers for a while -> device switched off
+                if (d.Connected && (DateTime.Now - d.LastUpdate).TotalSeconds > p.PollSeconds * 2.5 + 5)
+                {
+                    d.Connected = false;
+                    Fire();
+                }
+            }
+        }
+
+        static void SendRequest(Profile p, string path, byte[] req, int outLen, int featLen)
+        {
+            bool feature = p.RequestVia == "feature";
+            int size = feature ? featLen : outLen;
+            var buf = new byte[Math.Max(size, req.Length)];
+            Array.Copy(req, buf, req.Length);
+            // a separate handle: a synchronous write on the reading handle would wait for the read to finish
+            using (var w = Native.CreateFile(path, 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            {
+                if (w.IsInvalid) { Dbg.Log(p.Id + ": can't open for writing, err " + Marshal.GetLastWin32Error()); return; }
+                bool ok;
+                if (feature) ok = Native.HidD_SetFeature(w, buf, buf.Length);
+                else
+                {
+                    int written;
+                    ok = Native.WriteFile(w, buf, buf.Length, out written, IntPtr.Zero);
+                    if (!ok) ok = Native.HidD_SetOutputReport(w, buf, buf.Length);
+                }
+                if (!ok) Dbg.Log(p.Id + ": request failed, err " + Marshal.GetLastWin32Error());
+            }
+        }
+
+        static bool IsCharging(Profile p, byte b)
+        {
+            return p.ChargingValues != null ? Array.IndexOf(p.ChargingValues, (int)b) >= 0 : (b & p.ChargingMask) != 0;
+        }
+
+        static bool Matches(int[] m, byte[] buf, int n)
+        {
+            if (n < m.Length) return false;
+            for (int i = 0; i < m.Length; i++)
+                if (m[i] >= 0 && buf[i] != m[i]) return false;
             return true;
         }
 
-        static string FindPath(Profile p, out int inputLen)
+        // 0 = not ours, 1 = percentage report (or "offline"), 2 = charging-only report
+        public static int Interpret(Profile p, byte[] buf, int n, out int pct, out bool charging, out bool offline)
         {
-            inputLen = p.InputLen;
-            string fallback = null; int fallbackLen = p.InputLen;
-            string vidpid = "vid_" + p.Vid.ToString("x4") + "&pid_" + p.Pid.ToString("x4");
+            pct = -1; charging = false; offline = false;
+            if (n >= p.PercentLength && Matches(p.Match, buf, n))
+            {
+                if (p.OfflineByte >= 0 && buf[p.OfflineByte] == p.OfflineValue) { offline = true; return 1; }
+                int raw = buf[p.PercentByte];
+                if (raw > p.MaxValue) return 0;
+                pct = p.MaxValue == 100 ? raw : (int)Math.Round(raw * 100.0 / p.MaxValue);
+                if (p.ChargingByte >= 0 && p.ChargingMatch == null) charging = IsCharging(p, buf[p.ChargingByte]);
+                return 1;
+            }
+            if (p.ChargingMatch != null && p.ChargingByte >= 0 && p.ChargingByte < n && Matches(p.ChargingMatch, buf, n))
+            {
+                charging = IsCharging(p, buf[p.ChargingByte]);
+                return 2;
+            }
+            return 0;
+        }
+
+        static string FindPath(Profile p, out int inputLen, out int outLen, out int featLen)
+        {
+            inputLen = p.InputLen; outLen = 0; featLen = 0;
+            string fallback = null; int fallbackLen = p.InputLen, fbOut = 0, fbFeat = 0;
+            var vidpids = new List<string>();
+            foreach (var pid in p.Pids) vidpids.Add("vid_" + p.Vid.ToString("x4") + "&pid_" + pid.ToString("x4"));
             Guid g; Native.HidD_GetHidGuid(out g);
             IntPtr set = Native.SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
             try
@@ -453,7 +591,7 @@ charging_mask = 02
                     finally { Marshal.FreeHGlobal(det); }
                     if (path == null) continue;
                     string lp = path.ToLowerInvariant();
-                    if (!lp.Contains(vidpid)) continue;
+                    if (!vidpids.Exists(vp => lp.Contains(vp))) continue;
 
                     using (var q = Native.CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
                     {
@@ -467,14 +605,19 @@ charging_mask = 02
                         bool lenOk = p.InputLen <= 0 || c.InputReportByteLength == p.InputLen;
                         if (pageOk && lenOk && c.InputReportByteLength > 0 && (p.UsagePage >= 0 || p.InputLen > 0))
                         {
-                            inputLen = c.InputReportByteLength; return path;
+                            inputLen = c.InputReportByteLength; outLen = c.OutputReportByteLength; featLen = c.FeatureReportByteLength;
+                            return path;
                         }
-                        if (p.Iface.Length > 0 && lp.Contains(p.Iface)) { fallback = path; fallbackLen = c.InputReportByteLength; }
+                        if (p.Iface.Length > 0 && lp.Contains(p.Iface))
+                        {
+                            fallback = path; fallbackLen = c.InputReportByteLength;
+                            fbOut = c.OutputReportByteLength; fbFeat = c.FeatureReportByteLength;
+                        }
                     }
                 }
             }
             finally { Native.SetupDiDestroyDeviceInfoList(set); }
-            inputLen = fallbackLen;
+            inputLen = fallbackLen; outLen = fbOut; featLen = fbFeat;
             return fallback;
         }
     }
@@ -885,7 +1028,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.9.0";
+        public const string Current = "2.0.0";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "devices.ini", "build.bat", "uninstall.bat" };
 
@@ -1909,7 +2052,7 @@ charging_mask = 02
             foreach (var g in order)
             {
                 var gg = g;
-                lock (Devices.All) g.Known = Devices.All.Exists(d => d.P.Vid == gg.Vid && d.P.Pid == gg.Pid);
+                lock (Devices.All) g.Known = Devices.All.Exists(d => d.P.Vid == gg.Vid && d.P.Pids.Contains(gg.Pid));
             }
             order.Sort((a, b) => a.Known != b.Known ? a.Known.CompareTo(b.Known) : string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase));
             return order;
