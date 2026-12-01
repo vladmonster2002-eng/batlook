@@ -1,0 +1,6 @@
+*.exe
+*.pdb
+build_log.txt
+hid_report.txt
+listen_log.txt
+probe_log.txt

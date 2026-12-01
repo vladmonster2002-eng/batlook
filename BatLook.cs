@@ -1,0 +1,579 @@
+﻿// BatLook — battery % of Attack Shark X11 (2.4G dongle 1D57:FA60) on the left side of the Windows 11 taskbar.
+// Build: build.bat (uses the C# compiler that ships with Windows / .NET Framework 4).
+
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+
+namespace BatLook
+{
+    static class Native
+    {
+        [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+        [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr hObject);
+
+        [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; public POINT(int x, int y) { this.x = x; this.y = y; } }
+        [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int cx, cy; public SIZE(int cx, int cy) { this.cx = cx; this.cy = cy; } }
+        [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+            IntPtr hdcSrc, ref POINT pprSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string name);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+
+        // HID
+        [DllImport("hid.dll")] public static extern void HidD_GetHidGuid(out Guid g);
+        [DllImport("setupapi.dll", SetLastError = true)] public static extern IntPtr SetupDiGetClassDevs(ref Guid g, IntPtr e, IntPtr h, int flags);
+        [StructLayout(LayoutKind.Sequential)] public struct SP_DEVICE_INTERFACE_DATA { public int cbSize; public Guid InterfaceClassGuid; public int Flags; public IntPtr Reserved; }
+        [DllImport("setupapi.dll", SetLastError = true)] public static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr devInfo, ref Guid g, int idx, ref SP_DEVICE_INTERFACE_DATA d);
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA d, IntPtr detail, int size, out int req, IntPtr devInfo);
+        [DllImport("setupapi.dll")] public static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool ReadFile(SafeFileHandle h, byte[] buf, int len, out int read, IntPtr ov);
+        [StructLayout(LayoutKind.Sequential)] public struct HIDD_ATTRIBUTES { public int Size; public ushort VendorID; public ushort ProductID; public ushort VersionNumber; }
+        [DllImport("hid.dll")] public static extern bool HidD_GetAttributes(SafeFileHandle h, ref HIDD_ATTRIBUTES a);
+        [DllImport("hid.dll")] public static extern bool HidD_GetPreparsedData(SafeFileHandle h, out IntPtr pd);
+        [DllImport("hid.dll")] public static extern bool HidD_FreePreparsedData(IntPtr pd);
+        [StructLayout(LayoutKind.Sequential)] public struct HIDP_CAPS
+        {
+            public ushort Usage; public ushort UsagePage;
+            public ushort InputReportByteLength; public ushort OutputReportByteLength; public ushort FeatureReportByteLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)] public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes;
+            public ushort NumberInputButtonCaps; public ushort NumberInputValueCaps; public ushort NumberInputDataIndices;
+            public ushort NumberOutputButtonCaps; public ushort NumberOutputValueCaps; public ushort NumberOutputDataIndices;
+            public ushort NumberFeatureButtonCaps; public ushort NumberFeatureValueCaps; public ushort NumberFeatureDataIndices;
+        }
+        [DllImport("hid.dll")] public static extern int HidP_GetCaps(IntPtr pd, ref HIDP_CAPS caps);
+    }
+
+    // Listens to the Attack Shark dongle. The dongle pushes reports: 03 55 40 <state> <percent>
+    // state: 01 = on battery, 03 = charging (bit 0x02)
+    static class MouseReader
+    {
+        const ushort VID = 0x1D57, PID = 0xFA60;
+        public static volatile int Percent = -1;
+        public static volatile bool Charging = false;
+        public static volatile bool Connected = false;
+        public static DateTime LastUpdate = DateTime.MinValue;
+        public static event Action Changed;
+
+        public static void Start()
+        {
+            var t = new Thread(Loop); t.IsBackground = true; t.Start();
+        }
+
+        static void Fire() { var c = Changed; if (c != null) c(); }
+
+        static void Loop()
+        {
+            while (true)
+            {
+                try
+                {
+                    int len;
+                    string path = FindPath(out len);
+                    if (path != null)
+                    {
+                        using (var h = Native.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                        {
+                            if (!h.IsInvalid)
+                            {
+                                Connected = true; Fire();
+                                var buf = new byte[Math.Max(len, 5)];
+                                while (true)
+                                {
+                                    int n;
+                                    if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
+                                    if (n >= 5 && buf[0] == 0x03 && buf[1] == 0x55 && buf[2] == 0x40 && buf[4] <= 100)
+                                    {
+                                        Percent = buf[4];
+                                        Charging = (buf[3] & 0x02) != 0;
+                                        LastUpdate = DateTime.Now;
+                                        Fire();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                if (Connected) { Connected = false; Fire(); }
+                Thread.Sleep(3000);
+            }
+        }
+
+        static string FindPath(out int inputLen)
+        {
+            inputLen = 5;
+            string fallback = null; int fallbackLen = 5;
+            Guid g; Native.HidD_GetHidGuid(out g);
+            IntPtr set = Native.SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12);
+            try
+            {
+                for (int i = 0; ; i++)
+                {
+                    var d = new Native.SP_DEVICE_INTERFACE_DATA(); d.cbSize = Marshal.SizeOf(d);
+                    if (!Native.SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref g, i, ref d)) break;
+                    int req;
+                    Native.SetupDiGetDeviceInterfaceDetail(set, ref d, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                    IntPtr det = Marshal.AllocHGlobal(req);
+                    string path = null;
+                    try
+                    {
+                        Marshal.WriteInt32(det, IntPtr.Size == 8 ? 8 : 6);
+                        if (Native.SetupDiGetDeviceInterfaceDetail(set, ref d, det, req, out req, IntPtr.Zero))
+                            path = Marshal.PtrToStringUni(new IntPtr(det.ToInt64() + 4));
+                    }
+                    finally { Marshal.FreeHGlobal(det); }
+                    if (path == null) continue;
+                    string lp = path.ToLowerInvariant();
+                    if (!lp.Contains("vid_1d57&pid_fa60")) continue;
+
+                    using (var q = Native.CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                    {
+                        if (q.IsInvalid) continue;
+                        IntPtr pd;
+                        if (!Native.HidD_GetPreparsedData(q, out pd)) continue;
+                        var c = new Native.HIDP_CAPS();
+                        Native.HidP_GetCaps(pd, ref c);
+                        Native.HidD_FreePreparsedData(pd);
+                        if (c.UsagePage == 0x000A && c.InputReportByteLength == 5) { inputLen = 5; return path; }
+                        if (lp.Contains("mi_02&col03")) { fallback = path; fallbackLen = c.InputReportByteLength; }
+                    }
+                }
+            }
+            finally { Native.SetupDiDestroyDeviceInfoList(set); }
+            inputLen = fallbackLen;
+            return fallback;
+        }
+    }
+
+    static class Settings
+    {
+        static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BatLook"); } }
+        static string LastFile { get { return Path.Combine(Dir, "last.txt"); } }
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        public static string DataDir { get { return Dir; } }
+        static string OffsetFile { get { return Path.Combine(Dir, "offset.txt"); } }
+
+        public static int LoadOffset()
+        {
+            try { return File.Exists(OffsetFile) ? int.Parse(File.ReadAllText(OffsetFile).Trim()) : 0; } catch { return 0; }
+        }
+
+        public static void SaveOffset(int v)
+        {
+            try { Directory.CreateDirectory(Dir); File.WriteAllText(OffsetFile, v.ToString()); } catch { }
+        }
+
+        public static bool FirstRun { get { return !File.Exists(LastFile); } }
+
+        public static void SaveLast(int pct, bool charging)
+        {
+            try { Directory.CreateDirectory(Dir); File.WriteAllText(LastFile, pct + ";" + (charging ? 1 : 0) + ";" + DateTime.Now.Ticks); } catch { }
+        }
+
+        public static void LoadLast()
+        {
+            try
+            {
+                if (!File.Exists(LastFile)) { Directory.CreateDirectory(Dir); File.WriteAllText(LastFile, "-1;0;0"); return; }
+                var p = File.ReadAllText(LastFile).Split(';');
+                int pct = int.Parse(p[0]);
+                if (pct >= 0 && pct <= 100) MouseReader.Percent = pct;
+                if (p.Length > 2) MouseReader.LastUpdate = new DateTime(long.Parse(p[2]));
+            }
+            catch { }
+        }
+
+        public static bool Autostart
+        {
+            get
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
+                    return k != null && k.GetValue("BatLook") != null;
+            }
+            set
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (value) k.SetValue("BatLook", "\"" + Application.ExecutablePath + "\"");
+                    else k.DeleteValue("BatLook", false);
+                }
+            }
+        }
+
+        public static bool LightTaskbar
+        {
+            get
+            {
+                try
+                {
+                    using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                    {
+                        object v = k == null ? null : k.GetValue("SystemUsesLightTheme");
+                        return v is int && (int)v == 1;
+                    }
+                }
+                catch { return false; }
+            }
+        }
+    }
+
+    class Widget : Form
+    {
+        readonly ContextMenuStrip menu = new ContextMenuStrip();
+        readonly ToolStripMenuItem infoItem = new ToolStripMenuItem();
+        readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("Запускать вместе с Windows");
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        float scale = 1f;
+        string lastKey = "";
+        bool hiddenForFullscreen = false;
+        int themeCheck = 0;
+        bool light = false;
+        int offset = 0;              // user drag offset in pixels (negative = further left)
+        bool dragging = false, dragMoved = false;
+        int dragStartX = 0, dragStartOffset = 0;
+
+        public Widget()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            Text = "BatLook";
+
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
+
+            infoItem.Enabled = false;
+            autoItem.Checked = Settings.Autostart;
+            autoItem.Click += (s, e) => { Settings.Autostart = !Settings.Autostart; autoItem.Checked = Settings.Autostart; };
+            var resetItem = new ToolStripMenuItem("Вернуть на место по умолчанию");
+            resetItem.Click += (s, e) => { offset = 0; Settings.SaveOffset(0); Redraw(true); };
+            var exitItem = new ToolStripMenuItem("Выход");
+            exitItem.Click += (s, e) => Application.Exit();
+            var uninstallItem = new ToolStripMenuItem("Удалить BatLook…");
+            uninstallItem.Click += (s, e) => Uninstall();
+            menu.Items.AddRange(new ToolStripItem[] { infoItem, new ToolStripSeparator(), autoItem, resetItem, new ToolStripSeparator(), exitItem, uninstallItem });
+
+            offset = Settings.LoadOffset();
+
+            MouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                dragging = true; dragMoved = false;
+                dragStartX = Cursor.Position.X; dragStartOffset = offset;
+            };
+            MouseMove += (s, e) =>
+            {
+                if (!dragging) return;
+                int dx = Cursor.Position.X - dragStartX;
+                if (!dragMoved && Math.Abs(dx) < 4) return;
+                dragMoved = true;
+                offset = dragStartOffset + dx;
+                Redraw(false);
+            };
+            MouseUp += (s, e) =>
+            {
+                bool wasDrag = dragging && dragMoved;
+                dragging = false;
+                if (wasDrag) { Settings.SaveOffset(offset); return; }
+                UpdateInfo(); menu.Show(Cursor.Position);
+            };
+
+            timer.Interval = 1000;
+            timer.Tick += (s, e) => Tick();
+
+            MouseReader.Changed += () =>
+            {
+                try
+                {
+                    if (IsHandleCreated) BeginInvoke((Action)(() =>
+                    {
+                        if (MouseReader.Percent >= 0) Settings.SaveLast(MouseReader.Percent, MouseReader.Charging);
+                        Redraw(true);
+                    }));
+                }
+                catch { }
+            };
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x00080000 /*LAYERED*/ | 0x00000080 /*TOOLWINDOW*/ | 0x00000008 /*TOPMOST*/ | 0x08000000 /*NOACTIVATE*/;
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            light = Settings.LightTaskbar;
+            Redraw(true);
+            timer.Start();
+            MouseReader.Start();
+        }
+
+        void Uninstall()
+        {
+            string bat = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "uninstall.bat");
+            if (!File.Exists(bat))
+            {
+                MessageBox.Show("Не найден uninstall.bat рядом с BatLook.exe", "BatLook");
+                return;
+            }
+            System.Diagnostics.Process.Start(bat);
+        }
+
+        void UpdateInfo()
+        {
+            string t;
+            if (MouseReader.Percent < 0) t = "Attack Shark X11: нет данных";
+            else
+            {
+                t = "Attack Shark X11: " + MouseReader.Percent + "%";
+                if (MouseReader.Charging) t += " (заряжается)";
+                if (MouseReader.LastUpdate != DateTime.MinValue && MouseReader.LastUpdate.Year > 2000)
+                    t += "  ·  обновлено " + MouseReader.LastUpdate.ToString("HH:mm");
+            }
+            if (!MouseReader.Connected) t += "  ·  донгл не найден";
+            infoItem.Text = t;
+        }
+
+        void Tick()
+        {
+            if (++themeCheck >= 5) { themeCheck = 0; light = Settings.LightTaskbar; }
+
+            bool fs = ForegroundIsFullscreen();
+            if (fs && !hiddenForFullscreen) { Native.ShowWindow(Handle, 0); hiddenForFullscreen = true; }
+            else if (!fs && hiddenForFullscreen) { Native.ShowWindow(Handle, 4); hiddenForFullscreen = false; lastKey = ""; }
+
+            if (!hiddenForFullscreen)
+            {
+                Redraw(false);
+                // the Windows 11 taskbar pulls itself to the front when clicked — push us back on top
+                Native.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            }
+        }
+
+        bool ForegroundIsFullscreen()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == Handle) return false;
+            var sb = new StringBuilder(64);
+            Native.GetClassName(fg, sb, 64);
+            string cls = sb.ToString();
+            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return false;
+            Native.RECT r;
+            if (!Native.GetWindowRect(fg, out r)) return false;
+            Rectangle b = Screen.PrimaryScreen.Bounds;
+            return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+        }
+
+        // left edge of the notification area (the "^" chevron), or -1 if not found
+        int TrayLeft(Rectangle screen)
+        {
+            try
+            {
+                IntPtr tb = Native.FindWindow("Shell_TrayWnd", null);
+                if (tb == IntPtr.Zero) return -1;
+                IntPtr tn = Native.FindWindowEx(tb, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (tn == IntPtr.Zero) return -1;
+                Native.RECT r;
+                if (!Native.GetWindowRect(tn, out r)) return -1;
+                int wdt = r.Right - r.Left;
+                if (wdt < 40 || wdt > screen.Width / 2 || r.Left < screen.Left + screen.Width / 2) return -1;
+                return r.Left;
+            }
+            catch { return -1; }
+        }
+
+        int ContentWidth(int h)
+        {
+            float ih = h * 0.42f, iw = ih * 0.64f;
+            int pct = MouseReader.Percent;
+            string txt = pct < 0 ? "--" : pct + "%";
+            float tw;
+            using (var tmp = new Bitmap(1, 1))
+            using (var g = Graphics.FromImage(tmp))
+            using (var font = new Font("Segoe UI Semibold", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
+                tw = g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic).Width;
+            float total = 4 * scale + iw + 7 * scale + tw + 6 * scale;
+            if (MouseReader.Charging && pct >= 0) total += 4 * scale + ih * 0.62f * 0.55f;
+            return (int)Math.Ceiling(total);
+        }
+
+        void Redraw(bool force)
+        {
+            Rectangle b = Screen.PrimaryScreen.Bounds, wa = Screen.PrimaryScreen.WorkingArea;
+            int h = b.Bottom - wa.Bottom;
+            if (h <= 0) h = (int)(48 * scale);
+            int w = ContentWidth(h);
+
+            int tray = TrayLeft(b);
+            int anchorRight = tray > 0 ? tray - (int)Math.Round(4 * scale) : b.Right - (int)Math.Round(250 * scale);
+            int x = anchorRight - w + offset;
+            if (x < b.Left) x = b.Left;
+            if (x + w > b.Right) x = b.Right - w;
+            int y = b.Bottom - h;
+
+            string key = string.Join("|", new string[] {
+                x.ToString(), y.ToString(), w.ToString(), h.ToString(), light.ToString(),
+                MouseReader.Percent.ToString(), MouseReader.Charging.ToString(), MouseReader.Connected.ToString() });
+            if (!force && key == lastKey) return;
+            lastKey = key;
+
+            using (var bmp = Render(w, h)) SetBitmap(bmp, x, y);
+        }
+
+        Bitmap Render(int w, int h)
+        {
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.FromArgb(1, 0, 0, 0)); // almost invisible, but catches clicks
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+                int pct = MouseReader.Percent;
+                bool charging = MouseReader.Charging;
+                bool fresh = MouseReader.Connected;
+
+                Color fg = light ? Color.FromArgb(28, 28, 28) : Color.FromArgb(245, 245, 245);
+                Color col = fg;
+                if (pct >= 0 && charging) col = light ? Color.FromArgb(16, 124, 56) : Color.FromArgb(108, 220, 140);
+                else if (pct >= 0 && pct <= 20) col = light ? Color.FromArgb(196, 43, 28) : Color.FromArgb(255, 105, 95);
+                int alpha = (fresh && pct >= 0) ? 255 : 130;
+                col = Color.FromArgb(alpha, col);
+
+                // minimal mouse icon, filled from the bottom according to charge
+                float ih = h * 0.42f, iw = ih * 0.64f;
+                float ix = 4 * scale, iy = (h - ih) / 2f;
+                float stroke = Math.Max(1.3f, 1.5f * scale);
+                using (var body = RoundRect(ix, iy, iw, ih, iw / 2f))
+                {
+                    if (pct > 0)
+                    {
+                        var oldClip = g.Clip;
+                        g.SetClip(body);
+                        float fillH = ih * pct / 100f;
+                        using (var br = new SolidBrush(Color.FromArgb(alpha * 90 / 255, col)))
+                            g.FillRectangle(br, ix, iy + ih - fillH, iw, fillH);
+                        g.Clip = oldClip;
+                    }
+                    using (var pen = new Pen(col, stroke)) g.DrawPath(pen, body);
+                }
+                using (var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawLine(pen, ix + iw / 2f, iy + ih * 0.14f, ix + iw / 2f, iy + ih * 0.32f);
+
+                // percent text
+                string txt = pct < 0 ? "--" : pct + "%";
+                using (var font = new Font("Segoe UI Semibold", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var br = new SolidBrush(col))
+                {
+                    SizeF sz = g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic);
+                    float tx = ix + iw + 7 * scale;
+                    float ty = (h - sz.Height) / 2f;
+                    g.DrawString(txt, font, br, tx, ty, StringFormat.GenericTypographic);
+
+                    if (charging && pct >= 0)
+                    {
+                        float bh = ih * 0.62f, bw = bh * 0.55f;
+                        float bx = tx + sz.Width + 4 * scale, by = (h - bh) / 2f;
+                        var bolt = new PointF[] {
+                            new PointF(bx + bw * 0.62f, by),
+                            new PointF(bx,              by + bh * 0.56f),
+                            new PointF(bx + bw * 0.45f, by + bh * 0.56f),
+                            new PointF(bx + bw * 0.36f, by + bh),
+                            new PointF(bx + bw,         by + bh * 0.42f),
+                            new PointF(bx + bw * 0.55f, by + bh * 0.42f) };
+                        g.FillPolygon(br, bolt);
+                    }
+                }
+            }
+            return bmp;
+        }
+
+        static GraphicsPath RoundRect(float x, float y, float w, float h, float r)
+        {
+            var p = new GraphicsPath();
+            float d = Math.Min(r * 2, Math.Min(w, h));
+            p.AddArc(x, y, d, d, 180, 90);
+            p.AddArc(x + w - d, y, d, d, 270, 90);
+            p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            p.AddArc(x, y + h - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        void SetBitmap(Bitmap bmp, int x, int y)
+        {
+            IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+            IntPtr memDc = Native.CreateCompatibleDC(screenDc);
+            IntPtr hBmp = IntPtr.Zero, old = IntPtr.Zero;
+            try
+            {
+                hBmp = bmp.GetHbitmap(Color.FromArgb(0));
+                old = Native.SelectObject(memDc, hBmp);
+                var size = new Native.SIZE(bmp.Width, bmp.Height);
+                var src = new Native.POINT(0, 0);
+                var dst = new Native.POINT(x, y);
+                var blend = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+                Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
+            }
+            finally
+            {
+                Native.ReleaseDC(IntPtr.Zero, screenDc);
+                if (hBmp != IntPtr.Zero) { Native.SelectObject(memDc, old); Native.DeleteObject(hBmp); }
+                Native.DeleteDC(memDc);
+            }
+        }
+    }
+
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            bool created;
+            using (var m = new Mutex(true, "BatLook_single_instance", out created))
+            {
+                if (!created) return;
+                Native.SetProcessDPIAware();
+                Application.EnableVisualStyles();
+                bool first = Settings.FirstRun;
+                Settings.LoadLast();
+                if (first) { try { Settings.Autostart = true; } catch { } }
+                Application.Run(new Widget());
+            }
+        }
+    }
+}
