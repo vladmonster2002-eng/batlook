@@ -45,6 +45,7 @@ namespace BatLook
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetParent(IntPtr child, IntPtr parent);
         [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int index);
@@ -268,11 +269,45 @@ namespace BatLook
         }
     }
 
+    // Diagnostic log next to the exe (batlook_debug.txt), capped in size
+    static class Dbg
+    {
+        static readonly object lk = new object();
+        static string PathName { get { return Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "batlook_debug.txt"); } }
+
+        public static void Log(string msg)
+        {
+            try
+            {
+                lock (lk)
+                {
+                    var fi = new FileInfo(PathName);
+                    if (fi.Exists && fi.Length > 200000) fi.Delete();
+                    File.AppendAllText(PathName, DateTime.Now.ToString("HH:mm:ss.fff") + "  " + msg + "\r\n");
+                }
+            }
+            catch { }
+        }
+
+        public static string Cls(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return "null";
+            var sb = new StringBuilder(128); Native.GetClassName(h, sb, 128);
+            return "0x" + h.ToString("X") + "(" + sb + ")";
+        }
+
+        public static string Rect(IntPtr h)
+        {
+            Native.RECT r; if (!Native.GetWindowRect(h, out r)) return "?";
+            return r.Left + "," + r.Top + " - " + r.Right + "," + r.Bottom;
+        }
+    }
+
     // Self-update from GitHub: compares version.txt, downloads the source, compiles it with the
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.2.0";
+        public const string Current = "1.2.1";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "build.bat", "uninstall.bat" };
 
@@ -397,6 +432,7 @@ namespace BatLook
         public static bool EmbedAllowed = false;
         IntPtr trayHost = IntPtr.Zero;
         bool Embedded { get { return trayHost != IntPtr.Zero; } }
+        int embedDraws = 0;
         Action onMouseChanged, onUpdateChanged;
 
         public Widget()
@@ -501,6 +537,7 @@ namespace BatLook
 
         void Unembed()
         {
+            Dbg.Log("Unembed: falling back to overlay");
             EmbedAllowed = false;
             if (!Embedded) return;
             Native.SetParent(Handle, IntPtr.Zero);
@@ -509,6 +546,8 @@ namespace BatLook
             Native.SetWindowLong(Handle, -20, Native.GetWindowLong(Handle, -20) | 0x00000008 /*TOPMOST*/);
             trayHost = IntPtr.Zero;
             lastKey = "";
+            Native.ShowWindow(Handle, 4);
+            Native.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
         }
 
         void TryEmbed()
@@ -524,7 +563,10 @@ namespace BatLook
             Native.SetWindowLong(Handle, GWL_STYLE, (origStyle & ~unchecked((int)0x80000000) /*POPUP*/) | 0x40000000 /*CHILD*/);
             Native.SetWindowLong(Handle, GWL_EXSTYLE, origEx & ~0x00000008 /*TOPMOST*/);
 
-            Native.SetParent(Handle, tb);
+            IntPtr prev = Native.SetParent(Handle, tb);
+            int spErr = Marshal.GetLastWin32Error();
+            Dbg.Log("TryEmbed: tray=" + Dbg.Cls(tb) + " rect=" + Dbg.Rect(tb) + " setParentPrev=0x" + prev.ToString("X") + " err=" + spErr +
+                    " parentNow=" + Dbg.Cls(Native.GetParent(Handle)) + " style=0x" + origStyle.ToString("X") + " ex=0x" + origEx.ToString("X"));
             if (Native.GetParent(Handle) == tb)
             {
                 trayHost = tb;
@@ -539,6 +581,7 @@ namespace BatLook
                 Native.SetWindowLong(Handle, GWL_STYLE, origStyle);
                 Native.SetWindowLong(Handle, GWL_EXSTYLE, origEx);
                 EmbedAllowed = false;
+                Dbg.Log("TryEmbed: failed, staying as overlay");
             }
         }
 
@@ -889,8 +932,23 @@ namespace BatLook
                 {
                     Native.ScreenToClient(trayHost, ref dst);
                     Native.SetWindowPos(Handle, IntPtr.Zero /*HWND_TOP*/, dst.x, dst.y, size.cx, size.cy, 0x0010 /*NOACTIVATE*/ | 0x0040 /*SHOWWINDOW*/);
-                    if (!Native.UpdateLayeredWindowNoMove(Handle, IntPtr.Zero, IntPtr.Zero, ref size, memDc, ref src, 0, ref blend, 2))
-                        Unembed();   // layered child windows not supported here -> fall back to a normal overlay
+                    bool ok = Native.UpdateLayeredWindowNoMove(Handle, IntPtr.Zero, IntPtr.Zero, ref size, memDc, ref src, 0, ref blend, 2);
+                    int ulwErr = Marshal.GetLastWin32Error();
+                    if (embedDraws < 6)
+                    {
+                        embedDraws++;
+                        var c = new Native.POINT(x + size.cx / 2, y + size.cy / 2);
+                        IntPtr hit = Native.WindowFromPoint(c);
+                        Dbg.Log("Draw#" + embedDraws + " screen=" + x + "," + y + " client=" + dst.x + "," + dst.y + " size=" + size.cx + "x" + size.cy +
+                                " ULW=" + ok + " err=" + ulwErr + " myRect=" + Dbg.Rect(Handle) + " visible=" + Native.IsWindowVisible(Handle) +
+                                " parent=" + Dbg.Cls(Native.GetParent(Handle)) + " hitAtCenter=" + Dbg.Cls(hit));
+                        if (ok && hit != Handle && embedDraws >= 2)
+                        {
+                            Dbg.Log("Widget is covered by " + Dbg.Cls(hit) + " -> fallback");
+                            Unembed();
+                        }
+                    }
+                    if (!ok) Unembed();   // layered child windows not supported here -> fall back to a normal overlay
                 }
                 else
                     Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
@@ -948,6 +1006,10 @@ namespace BatLook
                     Settings.LoadLast();
                     if (first) { try { Settings.Autostart = true; } catch { } }
                     Widget.EmbedAllowed = File.Exists(Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "BatLook.manifest"));
+                    Dbg.Log("=== start v" + Updater.Current + " os=" + Environment.OSVersion.Version + " embedAllowed=" + Widget.EmbedAllowed +
+                            " args=" + string.Join(" ", args) + " screen=" + Screen.PrimaryScreen.Bounds + " work=" + Screen.PrimaryScreen.WorkingArea);
+                    Application.ThreadException += (s, e) => Dbg.Log("UI exception: " + e.Exception);
+                    AppDomain.CurrentDomain.UnhandledException += (s, e) => Dbg.Log("FATAL: " + e.ExceptionObject);
                     Application.Run(new AppContext());
                 }
                 finally { try { m.ReleaseMutex(); } catch { } }
