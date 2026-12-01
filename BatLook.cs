@@ -144,6 +144,7 @@ namespace BatLook
         public int[] FullValues = null;     // charging byte values meaning "fully charged" (for calibration)
         public bool AutoCalibrate = false;  // calibrate = auto: adopt the raw value seen at full charge as 100%
         public int CalibratedMax = 0;       // raw value that means 100% after calibration (0 = not calibrated)
+        public double MaxChargeRate = 1.5;  // %/min: shown level can't rise faster while charging (0 = off)
         public int OfflineByte = -1, OfflineValue = 0;   // e.g. "headset off" while the dongle is plugged in
 
         // protocol = request: the app asks, the device answers
@@ -302,6 +303,7 @@ charging_mask = 02
                             break;
                         case "charging_values": cur.ChargingValues = Pattern(val); break;
                         case "full_values": cur.FullValues = Pattern(val); break;
+                        case "max_charge_rate": cur.MaxChargeRate = double.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                         case "calibrate": cur.AutoCalibrate = val.ToLowerInvariant() == "auto"; break;
                         case "usage_page": cur.UsagePage = Hex(val); break;
                         case "input_len": cur.InputLen = int.Parse(val); break;
@@ -355,6 +357,8 @@ charging_mask = 02
         public DateTime SessionStart, PlateauSince;
         public bool FullHandled, ReportedFull;
         public volatile bool CalibratedNotice;
+        public int ChargeBasePct = -1;          // level shown when charging started
+        public DateTime ChargeBaseTime;
 
         // shown on the widget only once we have ever heard from it
         public bool Seen { get { return Connected || (Percent >= 0 && !HideWhenDisconnected); } }
@@ -620,7 +624,7 @@ charging_mask = 02
             if (kind == 1)
             {
                 if (p.ChargingByte >= 0 && p.ChargingMatch == null) SetCharging(d, chg, chgRaw);
-                if (AcceptPercent(d, pct)) { d.Percent = pct; d.Raw = raw; d.LastUpdate = DateTime.Now; }
+                if (AcceptPercent(d, pct)) { d.Percent = LimitChargeRise(d, pct); d.Raw = raw; d.LastUpdate = DateTime.Now; }
                 d.Connected = true;
                 Calibration.Observe(d);
                 Fire();
@@ -736,8 +740,20 @@ charging_mask = 02
         static void SetCharging(DeviceState d, bool chg, int chgRaw)
         {
             if (d.Charging && !chg) d.UnplugAt = DateTime.Now;
+            if (!d.Charging && chg) { d.ChargeBasePct = d.Connected ? d.Percent : -1; d.ChargeBaseTime = DateTime.Now; }
             d.Charging = chg;
             d.ReportedFull = chg && d.P.FullValues != null && Array.IndexOf(d.P.FullValues, chgRaw) >= 0;
+        }
+
+        // Devices that estimate the level from battery voltage jump up as soon as the charger is connected
+        // (the charging voltage is higher). While charging, the shown level rises no faster than a real
+        // battery can charge, starting from the level before the charger was connected.
+        static int LimitChargeRise(DeviceState d, int pct)
+        {
+            if (!d.Charging || d.P.MaxChargeRate <= 0 || d.ChargeBasePct < 0) return pct;
+            double mins = (DateTime.Now - d.ChargeBaseTime).TotalMinutes;
+            int cap = d.ChargeBasePct + (int)Math.Floor(mins * d.P.MaxChargeRate);
+            return Math.Min(pct, Math.Max(cap, d.ChargeBasePct));
         }
 
         // Right after the charger is removed many devices briefly report a wrong (often 100%) value.
@@ -1317,7 +1333,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.2.0";
+        public const string Current = "2.2.1";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
