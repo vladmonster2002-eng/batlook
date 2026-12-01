@@ -1120,7 +1120,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.1.2";
+        public const string Current = "2.1.3";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
@@ -2792,6 +2792,27 @@ charging_mask = 02
             }
         }
 
+        // removes a device's lines (when its profile is deleted)
+        public static void Forget(string id)
+        {
+            lock (lk)
+            {
+                try
+                {
+                    if (!File.Exists(FilePath)) return;
+                    var keep = new List<string>();
+                    foreach (var line in File.ReadAllLines(FilePath))
+                    {
+                        var p = line.Split(';');
+                        if (p.Length > 1 && p[1] == id) continue;
+                        keep.Add(line);
+                    }
+                    File.WriteAllLines(FilePath, keep.ToArray());
+                }
+                catch (Exception ex) { Dbg.Log("history forget: " + ex.Message); }
+            }
+        }
+
         // id -> name, and points for every device
         public static Dictionary<string, List<HistPoint>> Load(Dictionary<string, string> names)
         {
@@ -2879,7 +2900,13 @@ charging_mask = 02
             data = History.Load(names);
             ids.Clear();
             devBox.Items.Clear();
-            foreach (var id in data.Keys) { ids.Add(id); devBox.Items.Add(names[id]); }
+            // only devices that still exist, in the user's order and with their current names
+            foreach (var d in Devices.Ordered(true))
+            {
+                if (!data.ContainsKey(d.P.Id)) continue;
+                ids.Add(d.P.Id);
+                devBox.Items.Add(d.P.Name);
+            }
             if (devBox.Items.Count > 0) devBox.SelectedIndex = 0;
             else summary.Text = "Пока нет данных. BatLook записывает заряд каждые 5 минут, пока устройство подключено — загляните сюда позже.";
         }
@@ -3352,7 +3379,7 @@ charging_mask = 02
             if (d == null || d.P.Source != "profiles.ini") return;
             if (MessageBox.Show(this, "Удалить профиль «" + d.P.Name + "»?\n\nBatLook перезапустится.", "BatLook",
                                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            try { Profiles.DeleteUser(d.P.Id); }
+            try { Profiles.DeleteUser(d.P.Id); History.Forget(d.P.Id); }
             catch (Exception ex) { MessageBox.Show(this, "Не удалось удалить: " + ex.Message, "BatLook"); return; }
             Process.Start(Application.ExecutablePath, "--updated");
             Application.Exit();
