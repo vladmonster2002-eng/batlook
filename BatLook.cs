@@ -853,7 +853,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "1.7.0";
+        public const string Current = "1.8.0";
         const string Raw = "https://raw.githubusercontent.com/vladmonster2002-eng/batlook/main/";
         static readonly string[] Files = { "BatLook.cs", "BatLook.manifest", "devices.ini", "build.bat", "uninstall.bat" };
 
@@ -955,6 +955,8 @@ charging_mask = 02
         readonly List<ToolStripItem> deviceItems = new List<ToolStripItem>();
         WizardForm wizard;
         readonly Notifier notifier = new Notifier();
+        HistoryForm historyForm;
+        readonly System.Windows.Forms.Timer histTimer = new System.Windows.Forms.Timer();
         public static bool OfferWizard = false;
         readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("Запускать вместе с Windows");
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
@@ -1026,9 +1028,18 @@ charging_mask = 02
             notifier.Suppressed = () => hiddenForFullscreen;
             notifier.Light = () => light;
 
+            var historyItem = new ToolStripMenuItem("История заряда…");
+            historyItem.Click += (s, e) =>
+            {
+                if (historyForm == null || historyForm.IsDisposed) { historyForm = new HistoryForm(); historyForm.Show(); }
+                else historyForm.Activate();
+            };
+            histTimer.Interval = 5 * 60 * 1000;
+            histTimer.Tick += (s, e) => History.Record(false);
+
             var wizardItem = new ToolStripMenuItem("Найти новое устройство…");
             wizardItem.Click += (s, e) => OpenWizard();
-            menu.Items.AddRange(new ToolStripItem[] { updateItem, wizardItem, notifyMenu, new ToolStripSeparator(), autoItem, resetItem, checkItem,
+            menu.Items.AddRange(new ToolStripItem[] { updateItem, historyItem, wizardItem, notifyMenu, new ToolStripSeparator(), autoItem, resetItem, checkItem,
                 new ToolStripSeparator(), exitItem, uninstallItem });
 
             onUpdateChanged = () => Ui(() => Redraw(true));
@@ -1085,6 +1096,7 @@ charging_mask = 02
                     {
                         Settings.SaveValues(Devices.All);
                         notifier.Check();
+                        History.Record(true);
                         Redraw(true);
                     }));
                 }
@@ -1121,6 +1133,7 @@ charging_mask = 02
             Redraw(true);
             timer.Start();
             updTimer.Start();
+            histTimer.Start();
             Devices.Start();
             if (OfferWizard)
             {
@@ -2388,6 +2401,244 @@ charging_mask = 02
             if (pending.Count == 0 || Suppressed()) return;
             foreach (var f in pending) if (!f.IsDisposed) f.Show();
             pending.Clear();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Battery history: history.csv in %APPDATA%\BatLook, one line per device every 5 minutes
+    // (and right away when charging starts/stops). Shown as a chart in HistoryForm.
+    // ---------------------------------------------------------------------------------------------
+    class HistPoint
+    {
+        public DateTime T;
+        public int Pct;
+        public bool Charging;
+    }
+
+    static class History
+    {
+        static readonly object lk = new object();
+        static readonly Dictionary<string, bool> lastCharging = new Dictionary<string, bool>();
+        public static string FilePath { get { return Path.Combine(Settings.DataDir, "history.csv"); } }
+
+        public static void Record(bool onlyChanges)
+        {
+            List<DeviceState> all;
+            lock (Devices.All) all = new List<DeviceState>(Devices.All);
+            var sb = new StringBuilder();
+            foreach (var d in all)
+            {
+                if (!d.Connected || d.Percent < 0) continue;
+                bool prev;
+                bool changed = !lastCharging.TryGetValue(d.P.Id, out prev) || prev != d.Charging;
+                lastCharging[d.P.Id] = d.Charging;
+                if (onlyChanges && !changed) continue;
+                sb.Append(DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss")).Append(';').Append(d.P.Id).Append(';')
+                  .Append(d.P.Name.Replace(";", ",")).Append(';').Append(d.Percent).Append(';').Append(d.Charging ? 1 : 0).Append("\r\n");
+            }
+            if (sb.Length == 0) return;
+            lock (lk)
+            {
+                try
+                {
+                    Directory.CreateDirectory(Settings.DataDir);
+                    File.AppendAllText(FilePath, sb.ToString());
+                    var fi = new FileInfo(FilePath);
+                    if (fi.Length > 5 * 1024 * 1024)
+                    {
+                        var lines = File.ReadAllLines(FilePath);
+                        int keep = lines.Length * 6 / 10;
+                        var tail = new string[keep];
+                        Array.Copy(lines, lines.Length - keep, tail, 0, keep);
+                        File.WriteAllLines(FilePath, tail);
+                    }
+                }
+                catch (Exception ex) { Dbg.Log("history: " + ex.Message); }
+            }
+        }
+
+        // id -> name, and points for every device
+        public static Dictionary<string, List<HistPoint>> Load(Dictionary<string, string> names)
+        {
+            var res = new Dictionary<string, List<HistPoint>>();
+            string[] lines;
+            lock (lk)
+            {
+                try { lines = File.Exists(FilePath) ? File.ReadAllLines(FilePath) : new string[0]; }
+                catch { lines = new string[0]; }
+            }
+            foreach (var line in lines)
+            {
+                var p = line.Split(';');
+                if (p.Length < 5) continue;
+                DateTime t;
+                int pct;
+                if (!DateTime.TryParseExact(p[0], "yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture,
+                                            System.Globalization.DateTimeStyles.None, out t)) continue;
+                if (!int.TryParse(p[3], out pct)) continue;
+                List<HistPoint> list;
+                if (!res.TryGetValue(p[1], out list)) { list = new List<HistPoint>(); res[p[1]] = list; }
+                list.Add(new HistPoint { T = t, Pct = pct, Charging = p[4] == "1" });
+                names[p[1]] = p[2];
+            }
+            return res;
+        }
+    }
+
+    class HistoryForm : Form
+    {
+        readonly ComboBox devBox = new ComboBox();
+        readonly RadioButton r24 = new RadioButton(), r7 = new RadioButton(), r30 = new RadioButton(), rAll = new RadioButton();
+        readonly DoubleBufferedPanel chart = new DoubleBufferedPanel();
+        readonly Label summary = new Label();
+        Dictionary<string, List<HistPoint>> data = new Dictionary<string, List<HistPoint>>();
+        readonly Dictionary<string, string> names = new Dictionary<string, string>();
+        readonly List<string> ids = new List<string>();
+
+        class DoubleBufferedPanel : Panel { public DoubleBufferedPanel() { DoubleBuffered = true; ResizeRedraw = true; } }
+
+        public HistoryForm()
+        {
+            Text = "BatLook — история заряда";
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Font = new Font("Segoe UI", 9.75f);
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(760, 460);
+            MinimumSize = new Size(560, 360);
+
+            devBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            devBox.SetBounds(16, 14, 300, 26);
+            devBox.SelectedIndexChanged += (s, e) => chart.Invalidate();
+
+            var ranges = new[] { r24, r7, r30, rAll };
+            var labels = new[] { "24 часа", "7 дней", "30 дней", "Всё время" };
+            for (int i = 0; i < ranges.Length; i++)
+            {
+                ranges[i].Text = labels[i];
+                ranges[i].AutoSize = true;
+                ranges[i].Location = new Point(340 + i * 100, 16);
+                ranges[i].CheckedChanged += (s, e) => chart.Invalidate();
+                Controls.Add(ranges[i]);
+            }
+            r24.Checked = true;
+
+            var dbp = chart;
+            dbp.SetBounds(16, 50, 728, 350);
+            dbp.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            dbp.BackColor = Color.White;
+            dbp.Paint += (s, e) => Draw(e.Graphics, dbp.ClientRectangle);
+
+            summary.SetBounds(16, 408, 728, 44);
+            summary.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+            Controls.Add(devBox);
+            Controls.Add(dbp);
+            Controls.Add(summary);
+            Reload();
+        }
+
+        void Reload()
+        {
+            names.Clear();
+            data = History.Load(names);
+            ids.Clear();
+            devBox.Items.Clear();
+            foreach (var id in data.Keys) { ids.Add(id); devBox.Items.Add(names[id]); }
+            if (devBox.Items.Count > 0) devBox.SelectedIndex = 0;
+            else summary.Text = "Пока нет данных. BatLook записывает заряд каждые 5 минут, пока устройство подключено — загляните сюда позже.";
+        }
+
+        DateTime RangeStart(List<HistPoint> pts)
+        {
+            if (r24.Checked) return DateTime.Now.AddHours(-24);
+            if (r7.Checked) return DateTime.Now.AddDays(-7);
+            if (r30.Checked) return DateTime.Now.AddDays(-30);
+            return pts.Count > 0 ? pts[0].T : DateTime.Now.AddHours(-24);
+        }
+
+        void Draw(Graphics g, Rectangle rc)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.White);
+            if (devBox.SelectedIndex < 0 || devBox.SelectedIndex >= ids.Count) return;
+            var all = data[ids[devBox.SelectedIndex]];
+            DateTime t0 = RangeStart(all), t1 = DateTime.Now;
+            if (t1 <= t0) t1 = t0.AddHours(1);
+            var pts = all.FindAll(p => p.T >= t0 && p.T <= t1);
+
+            float s = g.DpiX / 96f;
+            float left = 44 * s, right = rc.Width - 14 * s, top = 14 * s, bottom = rc.Height - 30 * s;
+            Func<DateTime, float> X = tt => left + (float)((tt - t0).TotalSeconds / (t1 - t0).TotalSeconds) * (right - left);
+            Func<int, float> Y = vv => bottom - vv / 100f * (bottom - top);
+
+            using (var grid = new Pen(Color.FromArgb(230, 230, 230)))
+            using (var axisFont = new Font("Segoe UI", 8.5f))
+            using (var axisBrush = new SolidBrush(Color.FromArgb(120, 120, 120)))
+            {
+                foreach (int v in new[] { 0, 25, 50, 75, 100 })
+                {
+                    g.DrawLine(grid, left, Y(v), right, Y(v));
+                    g.DrawString(v + "%", axisFont, axisBrush, 4 * s, Y(v) - 8 * s);
+                }
+                for (int i = 0; i <= 4; i++)
+                {
+                    DateTime t = t0.AddSeconds((t1 - t0).TotalSeconds * i / 4);
+                    string lbl = (t1 - t0).TotalHours <= 36 ? t.ToString("HH:mm") : t.ToString("dd.MM");
+                    float x = X(t);
+                    g.DrawLine(grid, x, top, x, bottom);
+                    var sz = g.MeasureString(lbl, axisFont);
+                    g.DrawString(lbl, axisFont, axisBrush, Math.Min(Math.Max(x - sz.Width / 2, left - sz.Width / 2), right - sz.Width), bottom + 6 * s);
+                }
+            }
+
+            if (pts.Count == 0)
+            {
+                summary.Text = "За этот период данных нет.";
+                return;
+            }
+
+            // line: gaps longer than 30 minutes are not connected; charging parts are green
+            using (var pen = new Pen(Color.FromArgb(60, 120, 220), 2f * s))
+            using (var penChg = new Pen(Color.FromArgb(60, 180, 100), 2f * s))
+            using (var dot = new SolidBrush(Color.FromArgb(60, 120, 220)))
+            {
+                for (int i = 1; i < pts.Count; i++)
+                {
+                    var a = pts[i - 1]; var b = pts[i];
+                    if ((b.T - a.T).TotalMinutes > 30) continue;
+                    g.DrawLine(a.Charging || b.Charging ? penChg : pen, X(a.T), Y(a.Pct), X(b.T), Y(b.Pct));
+                }
+                var last = pts[pts.Count - 1];
+                g.FillEllipse(dot, X(last.T) - 3 * s, Y(last.Pct) - 3 * s, 6 * s, 6 * s);
+            }
+
+            // discharge rate from consecutive non-charging points
+            double drop = 0, hours = 0;
+            for (int i = 1; i < pts.Count; i++)
+            {
+                var a = pts[i - 1]; var b = pts[i];
+                double dh = (b.T - a.T).TotalHours;
+                if (a.Charging || b.Charging || dh <= 0 || dh > 0.5 || b.Pct > a.Pct) continue;
+                drop += a.Pct - b.Pct; hours += dh;
+            }
+            var cur = pts[pts.Count - 1];
+            string txt = "Сейчас: " + cur.Pct + "%" + (cur.Charging ? " (заряжается)" : "") + "   ·   точек на графике: " + pts.Count;
+            if (hours >= 1 && drop > 0)
+            {
+                double rate = drop / hours;
+                txt += "\nСредний расход: " + rate.ToString("0.0") + "% в час";
+                if (!cur.Charging) txt += "   ·   хватит примерно на " + FormatHours(cur.Pct / rate);
+            }
+            else txt += "\nРасход посчитается, когда наберётся хотя бы час данных без зарядки.";
+            summary.Text = txt;
+        }
+
+        static string FormatHours(double h)
+        {
+            if (h < 1) return (int)Math.Round(h * 60) + " мин";
+            if (h < 48) return Math.Round(h, 1).ToString("0.#") + " ч";
+            return Math.Round(h / 24, 1).ToString("0.#") + " дн";
         }
     }
 
