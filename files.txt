@@ -1,0 +1,23 @@
+# Files the in-app updater downloads (paths relative to the repo root).
+# Every .cs file under src/ is compiled. Add new source files here!
+BatLook.manifest
+devices.ini
+build.bat
+uninstall.bat
+src/Bluetooth.cs
+src/Calibration.cs
+src/Devices.cs
+src/Hid.cs
+src/History.cs
+src/Inspector.cs
+src/Native.cs
+src/Notifications.cs
+src/Profiles.cs
+src/Program.cs
+src/Settings.cs
+src/Updater.cs
+src/Widget.cs
+src/Wizard.cs
+src/Ui/Controls.cs
+src/Ui/MainForm.cs
+src/Ui/Theme.cs
