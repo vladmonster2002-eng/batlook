@@ -390,7 +390,7 @@ namespace BatLook
         readonly Label title = new Label(), info = new Label(), status = new Label();
         readonly Panel body = new Panel();
         readonly Button backBtn = new Button(), nextBtn = new Button(), extraBtn = new Button();
-        readonly ListBox devList = new ListBox();
+        readonly DevicePicker devList = new DevicePicker();
         readonly TextBox nameBox = new TextBox();
         readonly ComboBox typeBox = new ComboBox();
         readonly NumericUpDown pctBox = new NumericUpDown();
@@ -409,7 +409,7 @@ namespace BatLook
         string savedId = "", savedIni = "", logPath = "";
         List<Profile> families = new List<Profile>();
         readonly Button probeBtn = new Button();
-        bool probing;
+        bool probing, devLoaded;
 
         public WizardForm()
         {
@@ -420,17 +420,17 @@ namespace BatLook
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(640, 480);
+            ClientSize = new Size(640, 560);
 
             title.SetBounds(20, 16, 600, 32);
             title.Font = new Font("Segoe UI Semibold", 13f);
-            info.SetBounds(20, 54, 600, 84);
-            body.SetBounds(20, 142, 600, 250);
-            status.SetBounds(20, 398, 600, 24);
+            info.SetBounds(20, 54, 600, 72);
+            body.SetBounds(20, 130, 600, 342);
+            status.SetBounds(20, 478, 600, 24);
             status.ForeColor = Color.DimGray;
-            extraBtn.SetBounds(20, 434, 220, 32);
-            backBtn.SetBounds(330, 434, 100, 32);
-            nextBtn.SetBounds(440, 434, 180, 32);
+            extraBtn.SetBounds(20, 514, 220, 32);
+            backBtn.SetBounds(330, 514, 100, 32);
+            nextBtn.SetBounds(440, 514, 180, 32);
             backBtn.Text = L.T("Назад");
             Controls.AddRange(new Control[] { title, info, body, status, extraBtn, backBtn, nextBtn });
 
@@ -438,20 +438,23 @@ namespace BatLook
             nextBtn.Click += (s, e) => GoNext();
             extraBtn.Click += (s, e) => Extra();
 
-            devList.SetBounds(0, 0, 600, 190);
-            devList.HorizontalScrollbar = true;
-            devList.SelectedIndexChanged += (s, e) =>
+            devList.SetBounds(0, 0, 600, 290);
+            devList.SelectionChanged += () =>
             {
-                var g = devList.SelectedItem as DevGroup;
-                if (g != null) nameBox.Text = g.Title;
+                var r = devList.Selected;
+                if (r == null) return;
+                nameBox.Text = r.Title;
+                int ti = Array.IndexOf(TypeIds, r.Type);
+                typeBox.SelectedIndex = ti >= 0 ? ti : TypeIds.Length - 1;
             };
+            devList.Activated += () => GoNext();
             typeBox.DropDownStyle = ComboBoxStyle.DropDownList;
             typeBox.Items.AddRange(TypeNames);
             typeBox.SelectedIndex = 0;
             pctBox.Minimum = 0; pctBox.Maximum = 100; pctBox.Value = 80;
             pctUnknown.Text = L.T("Не знаю");
             pctUnknown.CheckedChanged += (s, e) => pctBox.Enabled = !pctUnknown.Checked;
-            candList.SetBounds(0, 0, 600, 240);
+            candList.SetBounds(0, 0, 600, 320);
             candList.HorizontalScrollbar = true;
             probeBtn.Text = L.T("Отправить запросы чтения заряда");
             probeBtn.Click += (s, e) => StartProbe();
@@ -489,15 +492,15 @@ namespace BatLook
             {
                 case 0:
                     title.Text = L.T("Какое устройство настроить?");
-                    info.Text = L.T("Вставьте донгл и включите само устройство. Выберите его в списке — обычно в названии есть производитель или слова «Wireless», «2.4G», «Receiver». ") +
+                    info.Text = L.T("Вставьте донгл и включите устройство, затем выберите его в разделе «Подключённые» — беспроводные устройства стоят сверху. Те, что BatLook уже показывает, отмечены зелёной галочкой в разделе «Встроенные». ") +
                                 L.T("BatLook только слушает устройство и ничего ему не отправляет.");
-                    if (devList.Items.Count == 0) LoadDevices();
+                    if (!devLoaded) { devLoaded = true; LoadDevices(); }
                     body.Controls.Add(devList);
-                    AddLabel(L.T("Название:"), 0, 206);
-                    nameBox.SetBounds(80, 202, 270, 26);
+                    AddLabel(L.T("Название:"), 0, 306);
+                    nameBox.SetBounds(80, 302, 270, 26);
                     body.Controls.Add(nameBox);
-                    AddLabel(L.T("Тип:"), 370, 206);
-                    typeBox.SetBounds(410, 202, 190, 26);
+                    AddLabel(L.T("Тип:"), 370, 306);
+                    typeBox.SetBounds(410, 302, 190, 26);
                     body.Controls.Add(typeBox);
                     extraBtn.Text = L.T("Обновить список");
                     extraBtn.Visible = true;
@@ -561,8 +564,7 @@ namespace BatLook
 
         void LoadDevices()
         {
-            devList.Items.Clear();
-            devList.Items.AddRange(DevGroup.Scan().ToArray());
+            devList.Fill(DevGroup.Scan());
         }
 
         void GoNext()
@@ -570,7 +572,7 @@ namespace BatLook
             switch (step)
             {
                 case 0:
-                    sel = devList.SelectedItem as DevGroup;
+                    sel = devList.Selected != null ? devList.Selected.G : null;
                     if (sel == null) { DarkDialog.Show(this, L.T("Выберите устройство в списке."), "BatLook"); return; }
                     if (nameBox.Text.Trim().Length == 0) nameBox.Text = sel.Title;
                     if (rec != null) rec.Stop();
