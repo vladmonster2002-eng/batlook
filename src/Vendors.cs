@@ -24,6 +24,27 @@ namespace BatLook
             started = true;
             var t1 = new Thread(Logitech.Loop) { IsBackground = true }; t1.Start();
             var t2 = new Thread(Razer.Loop) { IsBackground = true }; t2.Start();
+            var t3 = new Thread(Xenta.Loop) { IsBackground = true }; t3.Start();
+            var t4 = new Thread(Compx.Loop) { IsBackground = true }; t4.Start();
+        }
+
+        // devices found by the built-in drivers (no profile, no calibration)
+        public static bool IsBuiltIn(string protocol)
+        {
+            return protocol == "logitech" || protocol == "razer" || protocol == "xenta" || protocol == "compx";
+        }
+
+        public static string Label(string protocol)
+        {
+            switch (protocol)
+            {
+                case "bluetooth": return " · Bluetooth";
+                case "logitech": return " · Logitech HID++";
+                case "razer": return " · Razer";
+                case "xenta": return " · Xenta";
+                case "compx": return " · CompX";
+                default: return "";
+            }
         }
 
         public static string Slug(string s)
@@ -531,6 +552,230 @@ namespace BatLook
                 }
                 catch (Exception ex) { Dbg.Log("razer: " + ex.Message); }
                 Thread.Sleep(60000);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Xenta / Beken BK3633 mice (VID 1D57) — Attack Shark X11 and other models on the same platform.
+    // The dongle sends 5-byte event reports by itself on usage page 000A: [03] [model id] [event] [p1] [p2].
+    // Event 40/41 = battery: p1 = state (1 on battery, 2 fully charged, 3 charging), p2 = percent.
+    // Listen-only: nothing is ever sent. Model 55 (X11) is handled by its own profile in devices.ini.
+    // Facts: attack-shark-x11-driver docs (github.com/HarukaYamamoto0/attack-shark-x11-driver).
+    // ---------------------------------------------------------------------------------------------
+    static class Xenta
+    {
+        const ushort Vid = 0x1D57;
+
+        static readonly Dictionary<int, string> Models = new Dictionary<int, string>
+        {
+            { 0x55, "Attack Shark X11" },
+        };
+
+        static readonly Dictionary<string, bool> listening = new Dictionary<string, bool>();
+        static readonly Dictionary<string, DateTime> lastSeen = new Dictionary<string, DateTime>();
+
+        public static void Loop()
+        {
+            Thread.Sleep(2000);
+            while (true)
+            {
+                try
+                {
+                    foreach (var h in Hid.Enumerate())
+                    {
+                        if (h.Vid != Vid || h.UsagePage != 0x000A || h.InLen != 5) continue;
+                        lock (listening) { if (listening.ContainsKey(h.Path)) continue; listening[h.Path] = true; }
+                        var info = h;
+                        var t = new Thread(() => Listen(info)) { IsBackground = true }; t.Start();
+                    }
+                    // a device that stopped talking for 3 minutes is asleep or off
+                    lock (lastSeen)
+                        foreach (var id in new List<string>(lastSeen.Keys))
+                            if ((DateTime.Now - lastSeen[id]).TotalMinutes > 3) { Vendors.Lost(id); lastSeen.Remove(id); }
+                }
+                catch (Exception ex) { Dbg.Log("xenta: " + ex.Message); }
+                Thread.Sleep(15000);
+            }
+        }
+
+        static void Listen(HidInfo h)
+        {
+            try
+            {
+                using (var rh = Native.CreateFile(h.Path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                {
+                    if (rh.IsInvalid) return;
+                    var buf = new byte[5];
+                    while (true)
+                    {
+                        int n;
+                        if (!Native.ReadFile(rh, buf, 5, out n, IntPtr.Zero)) break;
+                        if (n < 5 || buf[0] != 0x03 || (buf[2] != 0x40 && buf[2] != 0x41)) continue;
+                        int model = buf[1];
+                        if (model == 0x55) continue;                  // X11: its own profile
+                        if (buf[3] < 1 || buf[3] > 3 || buf[4] > 100) continue;
+                        string name;
+                        if (!Models.TryGetValue(model, out name)) name = L.T("Беспроводная мышь") + " (Xenta " + model.ToString("X2") + ")";
+                        string id = "xenta-" + model.ToString("x2");
+                        bool chg = buf[3] == 2 || buf[3] == 3;
+                        int pct = buf[3] == 2 ? 100 : buf[4];
+                        lock (lastSeen)
+                        {
+                            if (!lastSeen.ContainsKey(id)) Dbg.Log("xenta: model " + model.ToString("X2") + " on " + h.Pid.ToString("X4") + ": " + pct + "%");
+                            lastSeen[id] = DateTime.Now;
+                        }
+                        Vendors.Report(id, name, "mouse", "xenta", pct, chg);
+                    }
+                }
+            }
+            catch { }
+            finally { lock (listening) listening.Remove(h.Path); }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // CompX platform mice (VID 3554 and 373B): ATK / VXE, Kysona, Pulsar and many other brands.
+    // 17-byte report 08 on the vendor interface: [08] [command] [14 bytes] [checksum = 55 - sum of bytes 0..15].
+    // Command 04 = get power: answer byte 6 = percent (0..100), byte 7 = charging (0/1).
+    // Command 03 = status: byte 6 = 1 when the mouse is reachable (0 = dongle without mouse).
+    // Both are read-only "get" commands — the same ones the Linux kernel drivers (hid-kysona, hid-pulsar) send.
+    // ---------------------------------------------------------------------------------------------
+    static class Compx
+    {
+        static readonly ushort[] Vids = { 0x3554, 0x373B };
+
+        class Link
+        {
+            public HidInfo H;
+            public volatile bool Alive = true;
+            readonly object sync = new object();
+            readonly List<byte[]> inbox = new List<byte[]>();
+            SafeFileHandle read;
+
+            public bool Open()
+            {
+                read = Native.CreateFile(H.Path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                if (read.IsInvalid) return false;
+                var t = new Thread(Reader) { IsBackground = true }; t.Start();
+                return true;
+            }
+
+            void Reader()
+            {
+                var buf = new byte[Math.Max(17, H.InLen)];
+                try
+                {
+                    while (true)
+                    {
+                        int n;
+                        if (!Native.ReadFile(read, buf, buf.Length, out n, IntPtr.Zero)) break;
+                        if (n < 17 || buf[0] != 0x08) continue;
+                        var copy = new byte[n]; Array.Copy(buf, copy, n);
+                        lock (sync) { inbox.Add(copy); Monitor.PulseAll(sync); }
+                    }
+                }
+                catch { }
+                Alive = false;
+                lock (sync) Monitor.PulseAll(sync);
+            }
+
+            public byte[] Call(byte cmd, int timeoutMs)
+            {
+                var req = new byte[Math.Max(17, H.OutLen)];
+                req[0] = 0x08; req[1] = cmd;
+                int sum = 0;
+                for (int i = 0; i < 16; i++) sum += req[i];
+                req[16] = (byte)((0x55 - sum) & 0xFF);
+                lock (sync) inbox.Clear();
+                using (var w = Native.CreateFile(H.Path, 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                {
+                    if (w.IsInvalid) return null;
+                    int written;
+                    if (!Native.HidD_SetOutputReport(w, req, req.Length) && !Native.WriteFile(w, req, req.Length, out written, IntPtr.Zero)) return null;
+                }
+                DateTime end = DateTime.Now.AddMilliseconds(timeoutMs);
+                lock (sync)
+                {
+                    while (true)
+                    {
+                        foreach (var r in inbox)
+                            if (r[1] == cmd && Valid(r)) { inbox.Clear(); return r; }
+                        inbox.Clear();
+                        int left = (int)(end - DateTime.Now).TotalMilliseconds;
+                        if (left <= 0 || !Alive) return null;
+                        Monitor.Wait(sync, left);
+                    }
+                }
+            }
+
+            static bool Valid(byte[] r)
+            {
+                int sum = 0;
+                for (int i = 0; i < 16; i++) sum += r[i];
+                return (byte)((0x55 - sum) & 0xFF) == r[16];
+            }
+        }
+
+        static readonly Dictionary<string, Link> links = new Dictionary<string, Link>();
+        static readonly Dictionary<string, DateTime> ignore = new Dictionary<string, DateTime>();
+
+        // dongles often call themselves just "2.4G receiver": then a neutral name (the user can rename it)
+        static bool Generic(HidInfo h)
+        {
+            string p = (h.Product ?? "").Trim();
+            return p.Length == 0 || Regex.IsMatch(p, "receiver|dongle|2\\.4g|wireless device|usb device", RegexOptions.IgnoreCase);
+        }
+
+        static string NameOf(HidInfo h)
+        {
+            return Generic(h) ? L.T("Беспроводная мышь") + " (" + h.Vid.ToString("X4") + ":" + h.Pid.ToString("X4") + ")" : h.Product.Trim();
+        }
+
+        static string IdOf(HidInfo h)
+        {
+            return "compx-" + (Generic(h) ? h.Vid.ToString("x4") + "-" + h.Pid.ToString("x4") : Vendors.Slug(h.Product));
+        }
+
+        public static void Loop()
+        {
+            Thread.Sleep(3500);
+            while (true)
+            {
+                try
+                {
+                    foreach (var key in new List<string>(links.Keys)) if (!links[key].Alive) links.Remove(key);
+                    foreach (var h in Hid.Enumerate())
+                    {
+                        if (Array.IndexOf(Vids, h.Vid) < 0 || h.InLen != 17 || h.OutLen != 17) continue;
+                        if (links.ContainsKey(h.Path)) continue;
+                        DateTime until;
+                        if (ignore.TryGetValue(h.Path, out until) && DateTime.Now < until) continue;
+                        var l = new Link { H = h };
+                        if (l.Open()) links[h.Path] = l;
+                    }
+                    var done = new List<string>();
+                    foreach (var l in new List<Link>(links.Values))
+                    {
+                        string name = NameOf(l.H);
+                        string id = IdOf(l.H);
+                        if (done.Contains(id)) continue;
+                        var st = l.Call(0x03, 600);
+                        var pw = l.Call(0x04, 600);
+                        if (pw == null || pw[6] > 100)
+                        {
+                            Vendors.Lost(id);
+                            if (st == null && pw == null) { links.Remove(l.H.Path); ignore[l.H.Path] = DateTime.Now.AddMinutes(10); }   // silent: asleep or not this protocol
+                            continue;
+                        }
+                        if (st != null && st[6] == 0) { Vendors.Lost(id); done.Add(id); continue; }   // dongle without the mouse
+                        done.Add(id);
+                        if (Devices.Find(id) == null) Dbg.Log("compx: " + name + " " + l.H.Vid.ToString("X4") + ":" + l.H.Pid.ToString("X4") + " " + pw[6] + "%");
+                        Vendors.Report(id, name, "mouse", "compx", pw[6], pw[7] == 1);
+                    }
+                }
+                catch (Exception ex) { Dbg.Log("compx: " + ex.Message); }
+                Thread.Sleep(30000);
             }
         }
     }

@@ -76,6 +76,15 @@ Built-in drivers — no profile needed, devices are found automatically.
 
 Both send **read commands only**. Protocol facts come from the public descriptions in Solaar and OpenRazer; no code from those projects is used. Not yet tested on real devices — if you have Logitech or Razer gear, please report in Issues. To turn them off: `vendor_drivers = 0` in `settings.ini`.
 
+### Budget gaming mice: Xenta and CompX platforms
+
+Many inexpensive wireless mice of different brands are built on the same two platforms, so one driver covers dozens of models:
+
+- **Xenta / Beken BK3633** (`1D57:*`) — Attack Shark X11 and other models on this platform. The dongle reports the battery by itself (`03 <model> 40 <state> <percent>`), BatLook only listens. Facts: [attack-shark-x11-driver](https://github.com/HarukaYamamoto0/attack-shark-x11-driver) docs.
+- **CompX** (`3554:*`, `373B:*`) — ATK / VXE (R1 series and others), Kysona, Pulsar and many more. Every 30 s BatLook sends two read-only "get" commands — `03` (is the mouse reachable) and `04` (battery %, charging) — the same ones the Linux kernel drivers `hid-kysona` and `hid-pulsar` use.
+
+Not every model has been tested — please use "Report how it works…" on the device tile.
+
 ### Bluetooth
 
 Picked up automatically: the level comes from the same source as Windows "Settings → Bluetooth" (device property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, connection `{83DA6326-97A6-4088-9453-A1923F573B29} 15`). Polled every 30 seconds; the icon is guessed from the name.

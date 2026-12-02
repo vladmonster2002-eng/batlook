@@ -371,7 +371,7 @@ namespace BatLook
             left.Click += (s, e) => { Devices.MoveInOrder(d, -1); tileKey = ""; RebuildTiles(); };
             var right = new ToolStripMenuItem(L.T("Правее на плитках"));
             right.Click += (s, e) => { Devices.MoveInOrder(d, 1); tileKey = ""; RebuildTiles(); };
-            var cal = new ToolStripMenuItem(L.T("Сейчас заряжено на 100% (калибровка)")) { Enabled = d.P.Protocol != "bluetooth" && d.P.Protocol != "logitech" && d.P.Protocol != "razer" && d.Connected && d.Raw > 0 };
+            var cal = new ToolStripMenuItem(L.T("Сейчас заряжено на 100% (калибровка)")) { Enabled = d.P.Protocol != "bluetooth" && !Vendors.IsBuiltIn(d.P.Protocol) && d.Connected && d.Raw > 0 };
             cal.Click += (s, e) =>
             {
                 if (DarkDialog.Show(this, L.T("Устройство «") + d.P.Name + L.T("» сейчас заряжено полностью?\n\nBatLook запомнит текущее значение (") + d.Raw + L.T(") как 100%."),
@@ -435,7 +435,7 @@ namespace BatLook
             if (d.P.Vid != 0) sb.Append("**USB:** ").Append(d.P.Vid.ToString("X4")).Append(":").Append(string.Join(" ", pids.ToArray())).Append("\n");
             sb.Append("**Raw value:** ").Append(d.Raw).Append(d.P.CalibratedMax > 0 ? ", calibrated max " + d.P.CalibratedMax : "").Append("\n");
             sb.Append("**BatLook:** ").Append(Updater.Current).Append(", ").Append(Environment.OSVersion.VersionString).Append("\n\n");
-            var log = Dbg.Tail(new[] { d.P.Id, d.P.Protocol == "logitech" ? "logitech" : "", d.P.Protocol == "razer" ? "razer" : "" }, 25);
+            var log = Dbg.Tail(new[] { d.P.Id, Vendors.IsBuiltIn(d.P.Protocol) ? d.P.Protocol + ":" : "" }, 25);
             if (log.Count > 0)
             {
                 sb.Append("Log:\n```\n");

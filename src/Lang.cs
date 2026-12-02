@@ -46,6 +46,7 @@ namespace BatLook
 
         static readonly Dictionary<string, string> En = new Dictionary<string, string>
         {
+            {"Беспроводная мышь", "Wireless mouse"},
             {"Да", "Yes"},
             {"Нет", "No"},
             {"Сообщить, как работает…", "Report how it works…"},
@@ -330,6 +331,7 @@ namespace BatLook
 
         static readonly Dictionary<string, string> Uk = new Dictionary<string, string>
         {
+            {"Беспроводная мышь", "Бездротова миша"},
             {"Да", "Так"},
             {"Нет", "Ні"},
             {"Сообщить, как работает…", "Повідомити, як працює…"},

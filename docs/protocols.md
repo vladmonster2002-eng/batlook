@@ -50,3 +50,16 @@
 - Feature report ID 0, 90 bytes: `status, transaction id, remaining(2), protocol, data size, class, command, args[80], crc (xor of bytes 2..87), reserved`.
 - Battery: class `07` command `80`, size 2 → `args[1]` = 0..255. Charging: class `07` command `84` → `args[1]` = 1.
 - Status: `01` busy, `02` ok, `03` failure, `04` timeout, `05` not supported. Transaction id `1F` / `FF` / `3F` depending on the model.
+
+## Xenta / BK3633 (built-in driver)
+
+- VID `1D57`, channel usage page `000A`, 5-byte input report `03 <model id> <event> <p1> <p2>`; sent by the dongle without any request.
+- Event `40` / `41` = battery: `p1` 1 on battery, 2 fully charged (sent once), 3 charging / wired; `p2` = percent.
+- Model id `55` = Attack Shark X11 (handled by its devices.ini profile).
+
+## CompX (built-in driver)
+
+- VIDs `3554`, `373B`; channel with 17-byte input and output reports, report ID `08`.
+- Frame: `08 <cmd> <14 bytes> <checksum>`, checksum = `0x55 - sum(bytes 0..15)` (mod 256); answers use the same check.
+- `03` status → byte 6: 1 = mouse reachable. `04` power → byte 6 = percent, byte 7 = charging, bytes 8–9 = mV (big endian).
+- Same commands as Linux `hid-kysona` (Kysona M600 `3554:F57C/F57D`) and `hid-pulsar`; ATK VXE R1 SE+ = `3554:F58F` wired, `373B:1085` dongle.

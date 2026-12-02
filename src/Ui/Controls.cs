@@ -327,7 +327,7 @@ namespace BatLook
             float tx = badge.Right + 12 * s, tw = card.Right - tx - 40 * s;
             var sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             using (var b = new SolidBrush(Theme.Text)) g.DrawString(d.P.Name, Theme.F(11f, true), b, new RectangleF(tx, badge.Y + 1 * s, tw, 24 * s), sfL);
-            string sub = Theme.TypeName(d.P.Type) + (d.P.Protocol == "bluetooth" ? " · Bluetooth" : d.P.Protocol == "logitech" ? " · Logitech HID++" : d.P.Protocol == "razer" ? " · Razer" : "") + (d.Hidden ? L.T(" · скрыто с панели") : "");
+            string sub = Theme.TypeName(d.P.Type) + Vendors.Label(d.P.Protocol) + (d.Hidden ? L.T(" · скрыто с панели") : "");
             using (var b = new SolidBrush(Theme.Sub)) g.DrawString(sub, Theme.F(9f, false), b, new RectangleF(tx, badge.Y + 24 * s, tw, 20 * s), sfL);
 
             // "more" button
