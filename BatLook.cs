@@ -63,6 +63,7 @@ namespace BatLook
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+        [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
         [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
 
         public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
@@ -1333,7 +1334,7 @@ charging_mask = 02
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.2.1";
+        public const string Current = "2.3.0";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
@@ -1457,9 +1458,9 @@ charging_mask = 02
         readonly List<ToolStripItem> deviceItems = new List<ToolStripItem>();
         WizardForm wizard;
         readonly Notifier notifier = new Notifier();
-        HistoryForm historyForm;
         InspectorForm inspectorForm;
-        DevicesForm devicesForm;
+        ToolStripMenuItem showOffItem;
+        readonly List<KeyValuePair<ToolStripMenuItem, string>> notifyItems = new List<KeyValuePair<ToolStripMenuItem, string>>();
         readonly System.Windows.Forms.Timer histTimer = new System.Windows.Forms.Timer();
         public static bool OfferWizard = false;
         readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("Запускать вместе с Windows");
@@ -1519,6 +1520,7 @@ charging_mask = 02
             {
                 var it = new ToolStripMenuItem(text) { Checked = Settings.GetBool(key, def), CheckOnClick = true };
                 it.CheckedChanged += (s2, e2) => Settings.SetBool(key, it.Checked);
+                notifyItems.Add(new KeyValuePair<ToolStripMenuItem, string>(it, key + (def ? "|1" : "|0")));
                 return it;
             };
             var testItem = new ToolStripMenuItem("Показать пример");
@@ -1532,45 +1534,48 @@ charging_mask = 02
             notifier.Suppressed = () => hiddenForFullscreen;
             notifier.Light = () => light;
 
-            var devicesItem = new ToolStripMenuItem("Устройства…");
-            devicesItem.Click += (s, e) =>
-            {
-                if (devicesForm == null || devicesForm.IsDisposed) { devicesForm = new DevicesForm(); devicesForm.OpenWizard = OpenWizard; devicesForm.Show(); }
-                else { devicesForm.Reload(null); devicesForm.Activate(); }
-            };
+            var openItem = new ToolStripMenuItem("Открыть BatLook") { Font = new Font(Theme.F(10f, true), FontStyle.Bold) };
+            openItem.Click += (s, e) => MainForm.Open("devices");
 
             var historyItem = new ToolStripMenuItem("История заряда…");
-            historyItem.Click += (s, e) =>
-            {
-                if (historyForm == null || historyForm.IsDisposed) { historyForm = new HistoryForm(); historyForm.Show(); }
-                else historyForm.Activate();
-            };
+            historyItem.Click += (s, e) => MainForm.Open("history");
             histTimer.Interval = 5 * 60 * 1000;
             histTimer.Tick += (s, e) => { Calibration.Tick(); History.Record(false); };
 
             var devMenu = new ToolStripMenuItem("Для разработчиков");
             var inspItem = new ToolStripMenuItem("Просмотр сообщений устройств…");
-            inspItem.Click += (s, e) =>
-            {
-                if (inspectorForm == null || inspectorForm.IsDisposed) { inspectorForm = new InspectorForm(); inspectorForm.Show(); }
-                else inspectorForm.Activate();
-            };
+            inspItem.Click += (s, e) => OpenInspector();
             var dataItem = new ToolStripMenuItem("Открыть папку данных");
             dataItem.Click += (s, e) => { try { Directory.CreateDirectory(Settings.DataDir); Process.Start("explorer.exe", "\"" + Settings.DataDir + "\""); } catch { } };
             devMenu.DropDownItems.AddRange(new ToolStripItem[] { inspItem, dataItem });
 
             var wizardItem = new ToolStripMenuItem("Найти новое устройство…");
             wizardItem.Click += (s, e) => OpenWizard();
-            var showOffItem = new ToolStripMenuItem("Показывать отключённые устройства")
+            showOffItem = new ToolStripMenuItem("Показывать отключённые устройства")
             {
                 Checked = Settings.GetBool("show_disconnected", true),
                 CheckOnClick = true
             };
             showOffItem.CheckedChanged += (s, e) => { Settings.SetBool("show_disconnected", showOffItem.Checked); lastKey = ""; Redraw(true); };
-            menu.Items.AddRange(new ToolStripItem[] { updateItem, devicesItem, historyItem, wizardItem, notifyMenu, devMenu, new ToolStripSeparator(), autoItem, showOffItem, resetItem, checkItem,
+            menu.Items.AddRange(new ToolStripItem[] { openItem, updateItem, historyItem, wizardItem, notifyMenu, devMenu, new ToolStripSeparator(), autoItem, showOffItem, resetItem, checkItem,
                 new ToolStripSeparator(), exitItem, uninstallItem });
 
-            onUpdateChanged = () => Ui(() => Redraw(true));
+            onUpdateChanged = () => Ui(() => { Redraw(true); MainForm.NotifyChanged(); });
+
+            // what the main window can ask the widget to do
+            AppActions.OpenWizard = OpenWizard;
+            AppActions.OpenInspector = OpenInspector;
+            AppActions.StartUpdate = StartUpdate;
+            AppActions.Uninstall = Uninstall;
+            AppActions.RedrawWidget = () => { lastKey = ""; Redraw(true); };
+            AppActions.ResetPosition = () => { offset = 0; Settings.SaveOffset(0); lastKey = ""; Redraw(true); };
+            AppActions.NotifySample = () => notifier.Show("Attack Shark X11", "Мало заряда: осталось " + Notifier.LowLevel + "%", Color.FromArgb(240, 160, 40));
+            AppActions.CheckUpdates = () => Updater.CheckAsync(err => Ui(() =>
+            {
+                if (err != null) MessageBox.Show("Не удалось проверить обновления:\n" + err, "BatLook");
+                else if (Updater.Available == null) MessageBox.Show("У вас последняя версия (" + Updater.Current + ").", "BatLook");
+                MainForm.NotifyChanged();
+            }));
             Updater.Changed += onUpdateChanged;
             updTimer.Interval = 8000;   // first check shortly after start, then every 3 hours
             updTimer.Tick += (s, e) => { updTimer.Interval = 3 * 60 * 60 * 1000; Updater.CheckAsync(null); };
@@ -1626,6 +1631,7 @@ charging_mask = 02
                         notifier.Check();
                         History.Record(true);
                         Redraw(true);
+                        MainForm.NotifyChanged();
                     }));
                 }
                 catch { }
@@ -1699,6 +1705,12 @@ charging_mask = 02
             base.OnFormClosed(e);
         }
 
+        void OpenInspector()
+        {
+            if (inspectorForm == null || inspectorForm.IsDisposed) { inspectorForm = new InspectorForm(); inspectorForm.Show(); }
+            else { if (inspectorForm.WindowState == FormWindowState.Minimized) inspectorForm.WindowState = FormWindowState.Normal; inspectorForm.Activate(); }
+        }
+
         void OpenWizard()
         {
             if (wizard == null || wizard.IsDisposed) { wizard = new WizardForm(); wizard.Show(); }
@@ -1730,6 +1742,7 @@ charging_mask = 02
         void ShowMenu()
         {
             UpdateInfo();
+            Theme.Tall(menu);
             menu.Show(Cursor.Position);
             try { Native.SetForegroundWindow(menu.Handle); } catch { }
             menuWatch.Start();
@@ -1785,7 +1798,17 @@ charging_mask = 02
                 if (!d.Connected) t += "  ·  не подключено";
                 deviceItems.Add(new ToolStripMenuItem(t) { Enabled = false });
             }
+            deviceItems.Add(new ToolStripSeparator());
             for (int i = 0; i < deviceItems.Count; i++) menu.Items.Insert(i, deviceItems[i]);
+
+            // the main window can change these too
+            autoItem.Checked = Settings.Autostart;
+            if (showOffItem != null) showOffItem.Checked = Settings.GetBool("show_disconnected", true);
+            foreach (var kv in notifyItems)
+            {
+                var parts = kv.Value.Split('|');
+                kv.Key.Checked = Settings.GetBool(parts[0], parts[1] == "1");
+            }
 
             string av = Updater.Available;
             updateItem.Visible = av != null;
@@ -1940,7 +1963,7 @@ charging_mask = 02
         }
 
         // what the widget shows: every device we have heard from, or a "--" placeholder
-        List<DeviceState> Shown()
+        List<DeviceState> ShownDevices()
         {
             var v = Devices.Visible;
             if (v.Count == 0) v.Add(new DeviceState { P = new Profile { Id = "none", Name = "-", Type = "mouse" } });
@@ -1948,7 +1971,7 @@ charging_mask = 02
         }
 
         // icon box for a device type, relative to the taskbar height
-        static void IconSize(string type, int h, out float iw, out float ih)
+        public static void IconSize(string type, int h, out float iw, out float ih)
         {
             float bh = h * 0.42f;
             switch (type)
@@ -1995,7 +2018,7 @@ charging_mask = 02
             Rectangle b = Screen.PrimaryScreen.Bounds, wa = Screen.PrimaryScreen.WorkingArea;
             int h = b.Bottom - wa.Bottom;
             if (h <= 0) h = (int)(48 * scale);
-            var items = Shown();
+            var items = ShownDevices();
             int w = ContentWidth(h, items);
 
             int tray = TrayLeft(b);
@@ -2102,7 +2125,7 @@ charging_mask = 02
             }
         }
 
-        void DrawIcon(Graphics g, string type, float x, float y, float w, float h, int pct, Color col, int alpha, float stroke)
+        public static void DrawIcon(Graphics g, string type, float x, float y, float w, float h, int pct, Color col, int alpha, float stroke)
         {
             using (var body = IconBody(type, x, y, w, h))
             using (var pen = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
@@ -2488,6 +2511,8 @@ charging_mask = 02
             tick.Tick += (s, e) => OnTick();
             tick.Start();
             ShowStep();
+            Theme.Apply(this);
+            title.ForeColor = Theme.Accent;
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -2966,7 +2991,7 @@ charging_mask = 02
 
     // ---------------------------------------------------------------------------------------------
     // Battery history: history.csv in %APPDATA%\BatLook, one line per device every 5 minutes
-    // (and right away when charging starts/stops). Shown as a chart in HistoryForm.
+    // (and right away when charging starts/stops). Shown as a chart on the history page of the main window.
     // ---------------------------------------------------------------------------------------------
     class HistPoint
     {
@@ -3038,6 +3063,34 @@ charging_mask = 02
             }
         }
 
+        // a lone point that jumps up while not charging (e.g. the "100%" right after unplugging) is noise
+        public static List<HistPoint> RemoveSpikes(List<HistPoint> pts)
+        {
+            var res = new List<HistPoint>();
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var c = pts[i];
+                if (!c.Charging && i > 0)
+                {
+                    var a = pts[i - 1];
+                    bool nearPrev = (c.T - a.T).TotalMinutes <= 30;
+                    bool upFromPrev = nearPrev && c.Pct > a.Pct + 8;
+                    bool downAfter = i + 1 >= pts.Count || (pts[i + 1].T - c.T).TotalMinutes > 30 || pts[i + 1].Pct < c.Pct - 8;
+                    if (upFromPrev && (a.Charging || downAfter)) continue;
+                }
+                res.Add(c);
+            }
+            return res;
+        }
+
+
+        public static string FormatHours(double h)
+        {
+            if (h < 1) return (int)Math.Round(h * 60) + " мин";
+            if (h < 48) return Math.Round(h, 1).ToString("0.#") + " ч";
+            return Math.Round(h / 24, 1).ToString("0.#") + " дн";
+        }
+
         // id -> name, and points for every device
         public static Dictionary<string, List<HistPoint>> Load(Dictionary<string, string> names)
         {
@@ -3066,188 +3119,6 @@ charging_mask = 02
         }
     }
 
-    class HistoryForm : Form
-    {
-        readonly ComboBox devBox = new ComboBox();
-        readonly RadioButton r24 = new RadioButton(), r7 = new RadioButton(), r30 = new RadioButton(), rAll = new RadioButton();
-        readonly DoubleBufferedPanel chart = new DoubleBufferedPanel();
-        readonly Label summary = new Label();
-        Dictionary<string, List<HistPoint>> data = new Dictionary<string, List<HistPoint>>();
-        readonly Dictionary<string, string> names = new Dictionary<string, string>();
-        readonly List<string> ids = new List<string>();
-
-        class DoubleBufferedPanel : Panel { public DoubleBufferedPanel() { DoubleBuffered = true; ResizeRedraw = true; } }
-
-        public HistoryForm()
-        {
-            Text = "BatLook — история заряда";
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            Font = new Font("Segoe UI", 9.75f);
-            StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(760, 460);
-            MinimumSize = new Size(560, 360);
-
-            devBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            devBox.SetBounds(16, 14, 300, 26);
-            devBox.SelectedIndexChanged += (s, e) => chart.Invalidate();
-
-            var ranges = new[] { r24, r7, r30, rAll };
-            var labels = new[] { "24 часа", "7 дней", "30 дней", "Всё время" };
-            for (int i = 0; i < ranges.Length; i++)
-            {
-                ranges[i].Text = labels[i];
-                ranges[i].AutoSize = true;
-                ranges[i].Location = new Point(340 + i * 100, 16);
-                ranges[i].CheckedChanged += (s, e) => chart.Invalidate();
-                Controls.Add(ranges[i]);
-            }
-            r24.Checked = true;
-
-            var dbp = chart;
-            dbp.SetBounds(16, 50, 728, 350);
-            dbp.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            dbp.BackColor = Color.White;
-            dbp.Paint += (s, e) => Draw(e.Graphics, dbp.ClientRectangle);
-
-            summary.SetBounds(16, 408, 728, 44);
-            summary.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-
-            Controls.Add(devBox);
-            Controls.Add(dbp);
-            Controls.Add(summary);
-            Reload();
-        }
-
-        void Reload()
-        {
-            names.Clear();
-            data = History.Load(names);
-            ids.Clear();
-            devBox.Items.Clear();
-            // only devices that still exist, in the user's order and with their current names
-            foreach (var d in Devices.Ordered(true))
-            {
-                if (!data.ContainsKey(d.P.Id)) continue;
-                ids.Add(d.P.Id);
-                devBox.Items.Add(d.P.Name);
-            }
-            if (devBox.Items.Count > 0) devBox.SelectedIndex = 0;
-            else summary.Text = "Пока нет данных. BatLook записывает заряд каждые 5 минут, пока устройство подключено — загляните сюда позже.";
-        }
-
-        DateTime RangeStart(List<HistPoint> pts)
-        {
-            if (r24.Checked) return DateTime.Now.AddHours(-24);
-            if (r7.Checked) return DateTime.Now.AddDays(-7);
-            if (r30.Checked) return DateTime.Now.AddDays(-30);
-            return pts.Count > 0 ? pts[0].T : DateTime.Now.AddHours(-24);
-        }
-
-        void Draw(Graphics g, Rectangle rc)
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.White);
-            if (devBox.SelectedIndex < 0 || devBox.SelectedIndex >= ids.Count) return;
-            var all = data[ids[devBox.SelectedIndex]];
-            DateTime t0 = RangeStart(all), t1 = DateTime.Now;
-            if (t1 <= t0) t1 = t0.AddHours(1);
-            var pts = RemoveSpikes(all.FindAll(p => p.T >= t0 && p.T <= t1));
-
-            float s = g.DpiX / 96f;
-            float left = 44 * s, right = rc.Width - 14 * s, top = 14 * s, bottom = rc.Height - 30 * s;
-            Func<DateTime, float> X = tt => left + (float)((tt - t0).TotalSeconds / (t1 - t0).TotalSeconds) * (right - left);
-            Func<int, float> Y = vv => bottom - vv / 100f * (bottom - top);
-
-            using (var grid = new Pen(Color.FromArgb(230, 230, 230)))
-            using (var axisFont = new Font("Segoe UI", 8.5f))
-            using (var axisBrush = new SolidBrush(Color.FromArgb(120, 120, 120)))
-            {
-                foreach (int v in new[] { 0, 25, 50, 75, 100 })
-                {
-                    g.DrawLine(grid, left, Y(v), right, Y(v));
-                    g.DrawString(v + "%", axisFont, axisBrush, 4 * s, Y(v) - 8 * s);
-                }
-                for (int i = 0; i <= 4; i++)
-                {
-                    DateTime t = t0.AddSeconds((t1 - t0).TotalSeconds * i / 4);
-                    string lbl = (t1 - t0).TotalHours <= 36 ? t.ToString("HH:mm") : t.ToString("dd.MM");
-                    float x = X(t);
-                    g.DrawLine(grid, x, top, x, bottom);
-                    var sz = g.MeasureString(lbl, axisFont);
-                    g.DrawString(lbl, axisFont, axisBrush, Math.Min(Math.Max(x - sz.Width / 2, left - sz.Width / 2), right - sz.Width), bottom + 6 * s);
-                }
-            }
-
-            if (pts.Count == 0)
-            {
-                summary.Text = "За этот период данных нет.";
-                return;
-            }
-
-            // line: gaps longer than 30 minutes are not connected; charging parts are green
-            using (var pen = new Pen(Color.FromArgb(60, 120, 220), 2f * s))
-            using (var penChg = new Pen(Color.FromArgb(60, 180, 100), 2f * s))
-            using (var dot = new SolidBrush(Color.FromArgb(60, 120, 220)))
-            {
-                for (int i = 1; i < pts.Count; i++)
-                {
-                    var a = pts[i - 1]; var b = pts[i];
-                    if ((b.T - a.T).TotalMinutes > 30) continue;
-                    g.DrawLine(a.Charging || b.Charging ? penChg : pen, X(a.T), Y(a.Pct), X(b.T), Y(b.Pct));
-                }
-                var last = pts[pts.Count - 1];
-                g.FillEllipse(dot, X(last.T) - 3 * s, Y(last.Pct) - 3 * s, 6 * s, 6 * s);
-            }
-
-            // discharge rate from consecutive non-charging points
-            double drop = 0, hours = 0;
-            for (int i = 1; i < pts.Count; i++)
-            {
-                var a = pts[i - 1]; var b = pts[i];
-                double dh = (b.T - a.T).TotalHours;
-                if (a.Charging || b.Charging || dh <= 0 || dh > 0.5 || b.Pct > a.Pct) continue;
-                drop += a.Pct - b.Pct; hours += dh;
-            }
-            var cur = pts[pts.Count - 1];
-            string txt = "Сейчас: " + cur.Pct + "%" + (cur.Charging ? " (заряжается)" : "") + "   ·   точек на графике: " + pts.Count;
-            if (hours >= 1 && drop > 0)
-            {
-                double rate = drop / hours;
-                txt += "\nСредний расход: " + rate.ToString("0.0") + "% в час";
-                if (!cur.Charging) txt += "   ·   хватит примерно на " + FormatHours(cur.Pct / rate);
-            }
-            else txt += "\nРасход посчитается, когда наберётся хотя бы час данных без зарядки.";
-            summary.Text = txt;
-        }
-
-        // a lone point that jumps up while not charging (e.g. the "100%" right after unplugging) is noise
-        static List<HistPoint> RemoveSpikes(List<HistPoint> pts)
-        {
-            var res = new List<HistPoint>();
-            for (int i = 0; i < pts.Count; i++)
-            {
-                var c = pts[i];
-                if (!c.Charging && i > 0)
-                {
-                    var a = pts[i - 1];
-                    bool nearPrev = (c.T - a.T).TotalMinutes <= 30;
-                    bool upFromPrev = nearPrev && c.Pct > a.Pct + 8;
-                    bool downAfter = i + 1 >= pts.Count || (pts[i + 1].T - c.T).TotalMinutes > 30 || pts[i + 1].Pct < c.Pct - 8;
-                    if (upFromPrev && (a.Charging || downAfter)) continue;
-                }
-                res.Add(c);
-            }
-            return res;
-        }
-
-        static string FormatHours(double h)
-        {
-            if (h < 1) return (int)Math.Round(h * 60) + " мин";
-            if (h < 48) return Math.Round(h, 1).ToString("0.#") + " ч";
-            return Math.Round(h / 24, 1).ToString("0.#") + " дн";
-        }
-    }
 
     // ---------------------------------------------------------------------------------------------
     // Developer tool: live view of everything a HID device sends (+ reading feature reports).
@@ -3326,6 +3197,8 @@ charging_mask = 02
             pump.Tick += (s, e) => Pump();
             pump.Start();
             LoadDevices();
+            Theme.Apply(this);
+            outBox.BackColor = Theme.Card;
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -3435,207 +3308,1331 @@ charging_mask = 02
         }
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Device list editor: rename, change icon, show/hide on the widget, order, delete own profiles.
-    // Overrides live in settings.ini (dev.<id>.name / .type / .hidden, dev_order).
-    // ---------------------------------------------------------------------------------------------
-    class DevicesForm : Form
+
+    // =============================================================================================
+    // Dark neon theme: colours, helpers, menu renderer and small custom-drawn controls
+    // =============================================================================================
+    static class Theme
     {
-        readonly ListView list = new ListView();
-        readonly Button renameBtn = new Button(), upBtn = new Button(), downBtn = new Button(), deleteBtn = new Button(),
-                        findBtn = new Button(), closeBtn = new Button(), calibBtn = new Button(), calibResetBtn = new Button();
-        readonly ComboBox typeBox = new ComboBox();
-        readonly CheckBox showBox = new CheckBox();
-        readonly Label hint = new Label();
-        bool loading = false;
-        public Action OpenWizard;
+        // warm dark backgrounds
+        public static readonly Color Bg = Color.FromArgb(14, 12, 11);
+        public static readonly Color Side = Color.FromArgb(20, 17, 15);
+        public static readonly Color Card = Color.FromArgb(27, 23, 20);
+        public static readonly Color CardHover = Color.FromArgb(36, 30, 26);
+        public static readonly Color Border = Color.FromArgb(52, 44, 38);
+        public static readonly Color Text = Color.FromArgb(245, 239, 233);
+        public static readonly Color Sub = Color.FromArgb(168, 154, 142);
+        public static readonly Color Dim = Color.FromArgb(112, 101, 92);
+        // warm neon accent: orange -> red-orange, golden highlight
+        public static readonly Color Accent = Color.FromArgb(255, 140, 40);
+        public static readonly Color Accent2 = Color.FromArgb(255, 84, 46);
+        public static readonly Color Accent3 = Color.FromArgb(255, 198, 92);
+        // level colours
+        public static readonly Color Green = Color.FromArgb(76, 230, 140);
+        public static readonly Color Amber = Color.FromArgb(250, 210, 40);
+        public static readonly Color Red = Color.FromArgb(255, 70, 70);
 
-        static readonly string[] TypeIds = { "mouse", "headset", "keyboard", "gamepad", "other" };
-        static readonly string[] TypeNames = { "Мышь", "Наушники", "Клавиатура", "Геймпад", "Другое" };
+        public const string IconFont = "Segoe MDL2 Assets";
+        static readonly Dictionary<string, Font> fonts = new Dictionary<string, Font>();
+        static float scale = 0;
 
-        public DevicesForm()
+        public static float Scale
         {
-            Text = "BatLook — устройства";
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            Font = new Font("Segoe UI", 9.75f);
-            StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(820, 500);
-            MinimumSize = new Size(700, 460);
-
-            list.View = View.Details;
-            list.FullRowSelect = true;
-            list.MultiSelect = false;
-            list.HideSelection = false;
-            list.SetBounds(12, 12, 600, 440);
-            list.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            list.Columns.Add("Устройство", 220);
-            list.Columns.Add("Иконка", 90);
-            list.Columns.Add("Заряд", 110);
-            list.Columns.Add("Откуда", 100);
-            list.Columns.Add("На плашке", 70);
-            list.SelectedIndexChanged += (s, e) => SyncControls();
-            list.DoubleClick += (s, e) => Rename();
-
-            int x = 624, y = 12, w = 184;
-            Action<Control, int> place = (c, h) =>
+            get
             {
-                c.SetBounds(x, y, w, h);
-                c.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-                Controls.Add(c);
-                y += h + 8;
+                if (scale <= 0) using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
+                return scale;
+            }
+        }
+
+        public static int Px(float v) { return (int)Math.Round(v * Scale); }
+
+        // fonts are cached: they are created a lot while painting
+        public static Font F(float size, bool bold)
+        {
+            string key = size + (bold ? "b" : "");
+            Font f;
+            if (!fonts.TryGetValue(key, out f)) { f = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", size); fonts[key] = f; }
+            return f;
+        }
+
+        public static Font Icons(float size)
+        {
+            string key = "i" + size;
+            Font f;
+            if (!fonts.TryGetValue(key, out f)) { f = new Font(IconFont, size); fonts[key] = f; }
+            return f;
+        }
+
+        public static GraphicsPath Round(RectangleF r, float rad)
+        {
+            var p = new GraphicsPath();
+            float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
+            if (d <= 0) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        // soft neon halo: a few wide, very transparent strokes under the real outline
+        public static void Glow(Graphics g, GraphicsPath path, Color c, float strength)
+        {
+            for (int i = 4; i >= 1; i--)
+                using (var p = new Pen(Color.FromArgb((int)(18 * strength * (5 - i)), c), i * 2.2f * Scale) { LineJoin = LineJoin.Round })
+                    g.DrawPath(p, path);
+        }
+
+        public static Color Mix(Color a, Color b, float t)
+        {
+            return Color.FromArgb((int)(a.A + (b.A - a.A) * t), (int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+        }
+
+        public static Color LevelColor(DeviceState d)
+        {
+            if (!d.Connected || d.Percent < 0) return Dim;
+            if (d.Charging) return Green;
+            if (d.Percent <= Notifier.CritLevel) return Red;
+            if (d.Percent <= Notifier.LowLevel) return Amber;
+            return Accent;
+        }
+
+        public static string TypeName(string type)
+        {
+            switch (type)
+            {
+                case "mouse": return "Мышь";
+                case "headset": return "Наушники";
+                case "keyboard": return "Клавиатура";
+                case "gamepad": return "Геймпад";
+                default: return "Устройство";
+            }
+        }
+
+        // dark title bar and border on Windows 11 (ignored on older systems)
+        public static void DarkTitle(Form f)
+        {
+            try
+            {
+                int on = 1;
+                Native.DwmSetWindowAttribute(f.Handle, 20, ref on, 4);           // immersive dark mode
+                int caption = Side.R | (Side.G << 8) | (Side.B << 16);
+                Native.DwmSetWindowAttribute(f.Handle, 35, ref caption, 4);      // caption colour
+                int border = Border.R | (Border.G << 8) | (Border.B << 16);
+                Native.DwmSetWindowAttribute(f.Handle, 34, ref border, 4);       // border colour
+                int text = Text.R | (Text.G << 8) | (Text.B << 16);
+                Native.DwmSetWindowAttribute(f.Handle, 36, ref text, 4);         // caption text colour
+            }
+            catch { }
+        }
+
+        // quick dark restyle for the older standard-control windows (wizard, inspector, dialogs)
+        public static void Apply(Control root)
+        {
+            var f = root as Form;
+            if (f != null)
+            {
+                f.BackColor = Bg; f.ForeColor = Text;
+                f.HandleCreated += (s, e) => DarkTitle(f);
+                if (f.IsHandleCreated) DarkTitle(f);
+            }
+            foreach (Control c in root.Controls) ApplyOne(c);
+            root.ControlAdded += (s, e) => ApplyOne(e.Control);
+        }
+
+        static void ApplyOne(Control c)
+        {
+            if (c is TextBox || c is ListBox || c is ComboBox || c is NumericUpDown || c is ListView)
+            {
+                c.BackColor = Card; c.ForeColor = Text;
+                var tb = c as TextBox; if (tb != null) tb.BorderStyle = BorderStyle.FixedSingle;
+                var lb = c as ListBox; if (lb != null) lb.BorderStyle = BorderStyle.FixedSingle;
+                var cb = c as ComboBox; if (cb != null) cb.FlatStyle = FlatStyle.Flat;
+            }
+            else if (c is Button)
+            {
+                var b = (Button)c;
+                b.FlatStyle = FlatStyle.Flat;
+                b.BackColor = Card; b.ForeColor = Text;
+                b.FlatAppearance.BorderColor = Border;
+                b.FlatAppearance.MouseOverBackColor = CardHover;
+                b.FlatAppearance.MouseDownBackColor = Border;
+            }
+            else if (c is CheckBox || c is RadioButton || c is Label)
+            {
+                c.ForeColor = c.ForeColor == Color.DimGray ? Sub : Text;
+                if (!(c.BackColor == Color.Transparent)) c.BackColor = Color.Transparent;
+            }
+            else if (c is Panel)
+            {
+                if (c.BackColor == SystemColors.Control || c.BackColor == Color.White) c.BackColor = Bg;
+            }
+            foreach (Control ch in c.Controls) ApplyOne(ch);
+            c.ControlAdded += (s, e) => ApplyOne(e.Control);
+        }
+
+        // roomier menu items (recursively, submenus included)
+        public static void Tall(ToolStrip strip)
+        {
+            strip.Font = F(10f, false);
+            foreach (ToolStripItem it in strip.Items)
+            {
+                if (it is ToolStripSeparator) continue;
+                it.Padding = new Padding(2, Px(5), 2, Px(5));
+                var dd = it as ToolStripDropDownItem;
+                if (dd != null && dd.HasDropDownItems) Tall(dd.DropDown);
+            }
+        }
+
+        // shared icon drawing for the taskbar widget and the window
+        public static void DeviceIcon(Graphics g, string type, RectangleF box, int pct, Color col, float stroke)
+        {
+            float iw, ih;
+            Widget.IconSize(type, (int)(box.Height / 0.42f), out iw, out ih);
+            float x = box.X + (box.Width - iw) / 2, y = box.Y + (box.Height - ih) / 2;
+            Widget.DrawIcon(g, type, x, y, iw, ih, pct, col, col.A, stroke);
+        }
+    }
+
+    class NeonColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Theme.Side; } }
+        public override Color ImageMarginGradientBegin { get { return Theme.Side; } }
+        public override Color ImageMarginGradientMiddle { get { return Theme.Side; } }
+        public override Color ImageMarginGradientEnd { get { return Theme.Side; } }
+        public override Color MenuBorder { get { return Theme.Border; } }
+        public override Color MenuItemBorder { get { return Color.Transparent; } }
+        public override Color MenuItemSelected { get { return Theme.CardHover; } }
+        public override Color SeparatorDark { get { return Theme.Border; } }
+        public override Color SeparatorLight { get { return Theme.Border; } }
+    }
+
+    class NeonMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public NeonMenuRenderer() : base(new NeonColors()) { RoundedEdges = false; }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            using (var b = new SolidBrush(Theme.Side)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            var r = new Rectangle(0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+            using (var b = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, e.ToolStrip.Width), 1), Color.FromArgb(150, Theme.Accent), Color.FromArgb(150, Theme.Accent3), 0f))
+            using (var p = new Pen(b))
+                e.Graphics.DrawRectangle(p, r);
+        }
+
+        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
+        {
+            using (var b = new SolidBrush(Theme.Side)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected || !e.Item.Enabled) return;
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = new RectangleF(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            using (var path = Theme.Round(r, 6 * Theme.Scale))
+            {
+                using (var b = new LinearGradientBrush(r, Color.FromArgb(70, Theme.Accent), Color.FromArgb(55, Theme.Accent2), 0f))
+                    g.FillPath(b, path);
+                using (var p = new Pen(Color.FromArgb(170, Theme.Accent)))
+                    g.DrawPath(p, path);
+            }
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = !e.Item.Enabled ? Theme.Sub : (e.Item.Selected ? Color.White : Theme.Text);
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.Height / 2;
+            using (var p = new Pen(Theme.Border)) e.Graphics.DrawLine(p, 10, y, e.Item.Width - 10, y);
+        }
+
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            e.ArrowColor = Theme.Accent;
+            base.OnRenderArrow(e);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = e.ImageRectangle;
+            using (var p = new Pen(Theme.Accent, 2f * Theme.Scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                g.DrawLines(p, new[] {
+                    new PointF(r.Left + r.Width * 0.18f, r.Top + r.Height * 0.55f),
+                    new PointF(r.Left + r.Width * 0.42f, r.Top + r.Height * 0.78f),
+                    new PointF(r.Left + r.Width * 0.84f, r.Top + r.Height * 0.28f) });
+        }
+    }
+
+    // base for custom-drawn controls: double buffered, transparent-friendly, hover tracking
+    class NeonControl : Control
+    {
+        protected bool hover, down;
+
+        public NeonControl()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            ForeColor = Theme.Text;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+
+        protected Graphics Prep(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            return g;
+        }
+    }
+
+    class NeonButton : NeonControl
+    {
+        public enum Kind { Normal, Primary, Danger }
+        public Kind Style = Kind.Normal;
+        public string Glyph = "";
+
+        public NeonButton(string text, Kind style)
+        {
+            Text = text;
+            Style = style;
+            Size = new Size(Theme.Px(200), Theme.Px(38));
+        }
+
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            var r = new RectangleF(1.5f, 1.5f, Width - 3, Height - 3);
+            float rad = 9 * Theme.Scale;
+            Color edge = Style == Kind.Danger ? Theme.Red : Theme.Accent;
+            using (var path = Theme.Round(r, rad))
+            {
+                if (!Enabled)
+                {
+                    using (var b = new SolidBrush(Theme.Card)) g.FillPath(b, path);
+                    using (var p = new Pen(Theme.Border)) g.DrawPath(p, path);
+                }
+                else if (Style == Kind.Primary)
+                {
+                    if (hover) Theme.Glow(g, path, Theme.Accent, 1f);
+                    using (var b = new LinearGradientBrush(r, down ? Theme.Mix(Theme.Accent, Color.Black, 0.2f) : Theme.Accent, Theme.Accent2, 0f))
+                        g.FillPath(b, path);
+                }
+                else
+                {
+                    if (hover) Theme.Glow(g, path, edge, 0.7f);
+                    using (var b = new SolidBrush(hover ? Theme.CardHover : Theme.Card)) g.FillPath(b, path);
+                    using (var p = new Pen(hover ? edge : Theme.Border, 1.2f * Theme.Scale)) g.DrawPath(p, path);
+                }
+            }
+            Color fg = !Enabled ? Theme.Dim : Style == Kind.Primary ? Color.FromArgb(10, 12, 20) : Style == Kind.Danger ? Theme.Red : Theme.Text;
+            var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            string t = Text;
+            if (Glyph.Length > 0)
+            {
+                var font = Theme.F(10f, true);
+                var tsz = g.MeasureString(t, font);
+                float gw = 22 * Theme.Scale;
+                float x0 = (Width - tsz.Width - gw) / 2;
+                using (var b = new SolidBrush(fg))
+                {
+                    g.DrawString(Glyph, Theme.Icons(11f), b, new RectangleF(x0, 0, gw, Height), sf);
+                    g.DrawString(t, font, b, new RectangleF(x0 + gw, 0, tsz.Width + 4, Height), sf);
+                }
+            }
+            else using (var b = new SolidBrush(fg)) g.DrawString(t, Theme.F(10f, true), b, new RectangleF(0, 0, Width, Height), sf);
+        }
+    }
+
+    class NeonToggle : NeonControl
+    {
+        bool on;
+        public event EventHandler Changed;
+
+        public NeonToggle(bool value)
+        {
+            on = value;
+            Size = new Size(Theme.Px(48), Theme.Px(26));
+        }
+
+        public bool On
+        {
+            get { return on; }
+            set { if (on == value) return; on = value; Invalidate(); }
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            on = !on;
+            Invalidate();
+            var c = Changed; if (c != null) c(this, EventArgs.Empty);
+            base.OnClick(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            var r = new RectangleF(2, 2, Width - 4, Height - 4);
+            using (var path = Theme.Round(r, r.Height / 2))
+            {
+                if (on)
+                {
+                    Theme.Glow(g, path, Theme.Accent, hover ? 1f : 0.6f);
+                    using (var b = new LinearGradientBrush(r, Theme.Accent, Theme.Accent2, 0f)) g.FillPath(b, path);
+                }
+                else
+                {
+                    using (var b = new SolidBrush(Theme.Card)) g.FillPath(b, path);
+                    using (var p = new Pen(hover ? Theme.Sub : Theme.Border, 1.4f * Theme.Scale)) g.DrawPath(p, path);
+                }
+            }
+            float k = r.Height - 6 * Theme.Scale;
+            float kx = on ? r.Right - k - 3 * Theme.Scale : r.X + 3 * Theme.Scale;
+            using (var b = new SolidBrush(on ? Color.White : Theme.Sub)) g.FillEllipse(b, kx, r.Y + 3 * Theme.Scale, k, k);
+        }
+    }
+
+    // selectable chip ("24 часа", device names on the history page)
+    class NeonPill : NeonControl
+    {
+        public bool Selected;
+        public object Tag2;
+
+        public NeonPill(string text)
+        {
+            Text = text;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero))
+            {
+                var sz = g.MeasureString(text, Theme.F(9.5f, true));
+                Size = new Size((int)sz.Width + Theme.Px(28), Theme.Px(32));
+            }
+            Margin = new Padding(0, 0, Theme.Px(8), Theme.Px(8));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            var r = new RectangleF(1, 1, Width - 2, Height - 2);
+            using (var path = Theme.Round(r, r.Height / 2))
+            {
+                if (Selected)
+                {
+                    using (var b = new LinearGradientBrush(r, Color.FromArgb(70, Theme.Accent), Color.FromArgb(70, Theme.Accent2), 0f)) g.FillPath(b, path);
+                    using (var p = new Pen(Theme.Accent, 1.3f * Theme.Scale)) g.DrawPath(p, path);
+                }
+                else
+                {
+                    using (var b = new SolidBrush(hover ? Theme.CardHover : Theme.Card)) g.FillPath(b, path);
+                    using (var p = new Pen(Theme.Border)) g.DrawPath(p, path);
+                }
+            }
+            var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            using (var b = new SolidBrush(Selected ? Color.White : Theme.Sub)) g.DrawString(Text, Theme.F(9.5f, true), b, new RectangleF(0, 0, Width, Height), sf);
+        }
+    }
+
+    // actions of the taskbar widget that the main window can trigger
+    static class AppActions
+    {
+        public static Action OpenWizard, OpenInspector, CheckUpdates, StartUpdate, ResetPosition, RedrawWidget, NotifySample, Uninstall;
+
+        public static void Run(Action a) { if (a != null) a(); }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Device tile on the main page
+    // ---------------------------------------------------------------------------------------------
+    class DeviceTile : NeonControl
+    {
+        public readonly DeviceState D;
+        public Action<DeviceTile> MenuRequested;
+        RectangleF moreRect;
+        bool hoverMore;
+
+        public DeviceTile(DeviceState d)
+        {
+            D = d;
+            Size = new Size(Theme.Px(300), Theme.Px(184));
+            Margin = new Padding(0, 0, Theme.Px(16), Theme.Px(16));
+            Cursor = Cursors.Default;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            bool h = moreRect.Contains(e.Location);
+            if (h != hoverMore) { hoverMore = h; Cursor = h ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right || moreRect.Contains(e.Location))
+            {
+                var m = MenuRequested; if (m != null) m(this);
+            }
+            base.OnMouseClick(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            float s = Theme.Scale;
+            var d = D;
+            Color lc = Theme.LevelColor(d);
+            bool live = d.Connected && d.Percent >= 0;
+            var card = new RectangleF(6 * s, 6 * s, Width - 12 * s, Height - 12 * s);
+
+            using (var path = Theme.Round(card, 16 * s))
+            {
+                if (hover && live) Theme.Glow(g, path, lc, 0.55f);
+                using (var b = new LinearGradientBrush(card, hover ? Theme.CardHover : Theme.Card, Theme.Mix(Theme.Card, Theme.Bg, 0.4f), 90f))
+                    g.FillPath(b, path);
+                using (var p = new Pen(hover ? Color.FromArgb(150, lc) : Theme.Border, 1.2f * s)) g.DrawPath(p, path);
+            }
+
+            // icon badge
+            var badge = new RectangleF(card.X + 16 * s, card.Y + 16 * s, 44 * s, 44 * s);
+            using (var bp = Theme.Round(badge, 12 * s))
+            {
+                using (var b = new SolidBrush(Color.FromArgb(live ? 40 : 18, lc))) g.FillPath(b, bp);
+                using (var p = new Pen(Color.FromArgb(live ? 120 : 60, lc))) g.DrawPath(p, bp);
+            }
+            var iconBox = new RectangleF(badge.X + 9 * s, badge.Y + 9 * s, badge.Width - 18 * s, badge.Height - 18 * s);
+            Theme.DeviceIcon(g, d.P.Type, iconBox, live ? d.Percent : -1, live ? lc : Theme.Sub, 1.6f * s);
+
+            // name + subtitle
+            float tx = badge.Right + 12 * s, tw = card.Right - tx - 40 * s;
+            var sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+            using (var b = new SolidBrush(Theme.Text)) g.DrawString(d.P.Name, Theme.F(11f, true), b, new RectangleF(tx, badge.Y + 1 * s, tw, 24 * s), sfL);
+            string sub = Theme.TypeName(d.P.Type) + (d.P.Protocol == "bluetooth" ? " · Bluetooth" : "") + (d.Hidden ? " · скрыто с панели" : "");
+            using (var b = new SolidBrush(Theme.Sub)) g.DrawString(sub, Theme.F(9f, false), b, new RectangleF(tx, badge.Y + 24 * s, tw, 20 * s), sfL);
+
+            // "more" button
+            moreRect = new RectangleF(card.Right - 38 * s, card.Y + 12 * s, 28 * s, 28 * s);
+            if (hoverMore)
+                using (var mp = Theme.Round(moreRect, 8 * s))
+                using (var b = new SolidBrush(Theme.Border)) g.FillPath(b, mp);
+            var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            using (var b = new SolidBrush(hoverMore ? Theme.Accent : Theme.Sub)) g.DrawString("", Theme.Icons(11f), b, moreRect, sfC);
+
+            // big percentage
+            string big = live ? d.Percent + "%" : "—";
+            var bigFont = Theme.F(26f, true);
+            var bigPos = new PointF(card.X + 14 * s, badge.Bottom + 6 * s);
+            if (live)
+                using (var glow = new SolidBrush(Color.FromArgb(45, lc)))
+                {
+                    g.DrawString(big, bigFont, glow, bigPos.X - 1, bigPos.Y - 1);
+                    g.DrawString(big, bigFont, glow, bigPos.X + 1, bigPos.Y + 1);
+                }
+            using (var b = new SolidBrush(live ? lc : Theme.Dim)) g.DrawString(big, bigFont, b, bigPos);
+            if (live && d.Charging)
+            {
+                var bsz = g.MeasureString(big, bigFont);
+                using (var b = new SolidBrush(Theme.Green)) g.DrawString("", Theme.Icons(16f), b, bigPos.X + bsz.Width - 4 * s, bigPos.Y + 12 * s);
+            }
+
+            // battery bar
+            var bar = new RectangleF(card.X + 16 * s, card.Bottom - 44 * s, card.Width - 32 * s, 8 * s);
+            using (var tp = Theme.Round(bar, bar.Height / 2))
+            using (var b = new SolidBrush(Theme.Border)) g.FillPath(b, tp);
+            if (live && d.Percent > 0)
+            {
+                var fill = new RectangleF(bar.X, bar.Y, Math.Max(bar.Height, bar.Width * d.Percent / 100f), bar.Height);
+                using (var fp = Theme.Round(fill, bar.Height / 2))
+                {
+                    Theme.Glow(g, fp, lc, 0.8f);
+                    using (var b = new LinearGradientBrush(new RectangleF(bar.X, bar.Y, bar.Width, bar.Height), lc,
+                                                           lc == Theme.Accent ? Theme.Accent3 : Theme.Mix(lc, Color.White, 0.35f), 0f))
+                        g.FillPath(b, fp);
+                }
+            }
+
+            // status line
+            string st;
+            Color dot;
+            if (!d.Connected) { st = "Не подключено" + (d.LastUpdate.Year > 2000 ? " · было " + d.LastUpdate.ToString("dd.MM HH:mm") : ""); dot = Theme.Dim; }
+            else if (d.Percent < 0) { st = "Подключено · ждём данные"; dot = Theme.Amber; }
+            else if (d.Charging) { st = "Заряжается · " + d.LastUpdate.ToString("HH:mm"); dot = Theme.Green; }
+            else { st = "Подключено · обновлено " + d.LastUpdate.ToString("HH:mm"); dot = Theme.Accent; }
+            if (d.P.CalibratedMax > 0) st += " · калибр.";
+            float sy = card.Bottom - 28 * s;
+            using (var b = new SolidBrush(dot)) g.FillEllipse(b, card.X + 17 * s, sy + 5 * s, 7 * s, 7 * s);
+            using (var b = new SolidBrush(Theme.Sub)) g.DrawString(st, Theme.F(8.5f, false), b, new RectangleF(card.X + 30 * s, sy, card.Width - 40 * s, 18 * s), sfL);
+        }
+    }
+
+    class AddTile : NeonControl
+    {
+        public AddTile()
+        {
+            Size = new Size(Theme.Px(300), Theme.Px(184));
+            Margin = new Padding(0, 0, Theme.Px(16), Theme.Px(16));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            float s = Theme.Scale;
+            var card = new RectangleF(6 * s, 6 * s, Width - 12 * s, Height - 12 * s);
+            using (var path = Theme.Round(card, 16 * s))
+            {
+                if (hover) Theme.Glow(g, path, Theme.Accent2, 0.6f);
+                using (var b = new SolidBrush(hover ? Theme.Card : Theme.Bg)) g.FillPath(b, path);
+                using (var p = new Pen(hover ? Theme.Accent2 : Theme.Border, 1.4f * s) { DashStyle = DashStyle.Dash }) g.DrawPath(p, path);
+            }
+            var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            using (var b = new SolidBrush(hover ? Theme.Accent2 : Theme.Sub))
+            {
+                g.DrawString("", Theme.Icons(20f), b, new RectangleF(card.X, card.Y + card.Height * 0.22f, card.Width, 40 * s), sf);
+                g.DrawString("Найти новое устройство", Theme.F(10.5f, true), b, new RectangleF(card.X, card.Y + card.Height * 0.5f, card.Width, 26 * s), sf);
+            }
+            using (var b = new SolidBrush(Theme.Dim))
+                g.DrawString("мастер подберёт профиль для донгла", Theme.F(8.5f, false), b, new RectangleF(card.X, card.Y + card.Height * 0.66f, card.Width, 22 * s), sf);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // History chart (dark)
+    // ---------------------------------------------------------------------------------------------
+    class HistoryChart : NeonControl
+    {
+        public List<HistPoint> Points = new List<HistPoint>();
+        public DateTime From, To;
+
+        public HistoryChart() { Cursor = Cursors.Default; }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            float s = Theme.Scale;
+            var card = new RectangleF(0, 0, Width - 1, Height - 1);
+            using (var path = Theme.Round(card, 16 * s))
+            {
+                using (var b = new SolidBrush(Theme.Card)) g.FillPath(b, path);
+                using (var p = new Pen(Theme.Border)) g.DrawPath(p, path);
+            }
+            float left = 52 * s, right = Width - 22 * s, top = 22 * s, bottom = Height - 36 * s;
+            DateTime t0 = From, t1 = To <= From ? From.AddHours(1) : To;
+            Func<DateTime, float> X = tt => left + (float)((tt - t0).TotalSeconds / (t1 - t0).TotalSeconds) * (right - left);
+            Func<int, float> Y = vv => bottom - vv / 100f * (bottom - top);
+
+            using (var grid = new Pen(Color.FromArgb(44, 38, 33)))
+            using (var axis = new SolidBrush(Theme.Dim))
+            {
+                foreach (int v in new[] { 0, 25, 50, 75, 100 })
+                {
+                    g.DrawLine(grid, left, Y(v), right, Y(v));
+                    g.DrawString(v + "%", Theme.F(8f, false), axis, 12 * s, Y(v) - 8 * s);
+                }
+                for (int i = 0; i <= 4; i++)
+                {
+                    DateTime t = t0.AddSeconds((t1 - t0).TotalSeconds * i / 4);
+                    string lbl = (t1 - t0).TotalHours <= 36 ? t.ToString("HH:mm") : t.ToString("dd.MM");
+                    var sz = g.MeasureString(lbl, Theme.F(8f, false));
+                    g.DrawString(lbl, Theme.F(8f, false), axis, Math.Min(Math.Max(X(t) - sz.Width / 2, left - sz.Width / 2), right - sz.Width), bottom + 8 * s);
+                }
+            }
+            if (Points.Count == 0)
+            {
+                var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                using (var b = new SolidBrush(Theme.Sub)) g.DrawString("За этот период данных нет", Theme.F(10f, false), b, new RectangleF(left, top, right - left, bottom - top), sf);
+                return;
+            }
+
+            // split into segments at gaps > 30 min; each gets a neon line and a soft area fill
+            var seg = new List<PointF>();
+            Action flush = () =>
+            {
+                if (seg.Count >= 2)
+                {
+                    var area = new List<PointF>(seg);
+                    area.Add(new PointF(seg[seg.Count - 1].X, bottom));
+                    area.Add(new PointF(seg[0].X, bottom));
+                    using (var b = new LinearGradientBrush(new RectangleF(left, top, right - left, bottom - top + 1), Color.FromArgb(70, Theme.Accent), Color.FromArgb(0, Theme.Accent2), 90f))
+                        g.FillPolygon(b, area.ToArray());
+                    using (var gp = new GraphicsPath())
+                    {
+                        gp.AddLines(seg.ToArray());
+                        Theme.Glow(g, gp, Theme.Accent, 0.9f);
+                        using (var p = new Pen(Theme.Accent, 2.2f * s) { LineJoin = LineJoin.Round }) g.DrawPath(p, gp);
+                    }
+                }
+                seg.Clear();
             };
-            renameBtn.Text = "Переименовать…"; renameBtn.Click += (s, e) => Rename(); place(renameBtn, 30);
-            var tl = new Label { Text = "Иконка:", AutoSize = true }; place(tl, 20);
-            typeBox.DropDownStyle = ComboBoxStyle.DropDownList; typeBox.Items.AddRange(TypeNames);
-            typeBox.SelectedIndexChanged += (s, e) => ChangeType(); place(typeBox, 28);
-            showBox.Text = "Показывать на плашке"; showBox.CheckedChanged += (s, e) => ChangeShown(); place(showBox, 26);
-            upBtn.Text = "Выше"; upBtn.Click += (s, e) => MoveItem(-1); place(upBtn, 30);
-            downBtn.Text = "Ниже"; downBtn.Click += (s, e) => MoveItem(1); place(downBtn, 30);
-            deleteBtn.Text = "Удалить профиль"; deleteBtn.Click += (s, e) => Delete(); place(deleteBtn, 30);
-            calibBtn.Text = "Сейчас заряжено на 100%"; calibBtn.Click += (s, e) => CalibrateNow(); place(calibBtn, 30);
-            calibResetBtn.Text = "Сбросить калибровку"; calibResetBtn.Click += (s, e) => CalibrateReset(); place(calibResetBtn, 30);
-            y += 10;
-            findBtn.Text = "Найти новое устройство…"; findBtn.Click += (s, e) => { if (OpenWizard != null) OpenWizard(); }; place(findBtn, 30);
-
-            hint.SetBounds(12, 460, 600, 34);
-            hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            hint.ForeColor = Color.DimGray;
-            hint.Text = "Удалить можно только свои профили (созданные мастером). Калибровка: нажмите «Сейчас заряжено на 100%» сразу после полной зарядки, " +
-                        "если устройство показывает меньше. Профили мастера калибруются сами при первой полной зарядке.";
-            closeBtn.Text = "Закрыть";
-            closeBtn.SetBounds(708, 460, 100, 30);
-            closeBtn.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            closeBtn.Click += (s, e) => Close();
-
-            Controls.Add(list);
-            Controls.Add(hint);
-            Controls.Add(closeBtn);
-            Reload(null);
-        }
-
-        DeviceState Selected
-        {
-            get { return list.SelectedItems.Count == 0 ? null : list.SelectedItems[0].Tag as DeviceState; }
-        }
-
-        static string SourceName(DeviceState d)
-        {
-            switch (d.P.Source)
+            for (int i = 0; i < Points.Count; i++)
             {
-                case "profiles.ini": return "мой профиль";
-                case "bluetooth": return "Bluetooth";
-                default: return "встроенный";
+                if (i > 0 && (Points[i].T - Points[i - 1].T).TotalMinutes > 30) flush();
+                seg.Add(new PointF(X(Points[i].T), Y(Points[i].Pct)));
+            }
+            flush();
+            // charging parts on top in green
+            using (var pc = new Pen(Theme.Green, 2.4f * s) { LineJoin = LineJoin.Round })
+                for (int i = 1; i < Points.Count; i++)
+                {
+                    var a = Points[i - 1]; var b2 = Points[i];
+                    if ((b2.T - a.T).TotalMinutes > 30 || !(a.Charging || b2.Charging)) continue;
+                    g.DrawLine(pc, X(a.T), Y(a.Pct), X(b2.T), Y(b2.Pct));
+                }
+            var last = Points[Points.Count - 1];
+            float lx = X(last.T), ly = Y(last.Pct);
+            using (var b = new SolidBrush(Color.FromArgb(60, Theme.Accent))) g.FillEllipse(b, lx - 8 * s, ly - 8 * s, 16 * s, 16 * s);
+            using (var b = new SolidBrush(Theme.Accent)) g.FillEllipse(b, lx - 4 * s, ly - 4 * s, 8 * s, 8 * s);
+        }
+    }
+
+    // small stat card on the history page
+    class StatCard : NeonControl
+    {
+        public string Title = "", Value = "", Note = "";
+        public Color Accent = Theme.Accent;
+
+        public StatCard() { Size = new Size(Theme.Px(220), Theme.Px(86)); Margin = new Padding(0, 0, Theme.Px(14), 0); Cursor = Cursors.Default; }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            float s = Theme.Scale;
+            var r = new RectangleF(0, 0, Width - 1, Height - 1);
+            using (var path = Theme.Round(r, 14 * s))
+            {
+                using (var b = new SolidBrush(Theme.Card)) g.FillPath(b, path);
+                using (var p = new Pen(Theme.Border)) g.DrawPath(p, path);
+            }
+            using (var b = new SolidBrush(Accent)) g.FillRectangle(b, 0, 16 * s, 3 * s, Height - 32 * s);
+            using (var b = new SolidBrush(Theme.Sub)) g.DrawString(Title, Theme.F(8.5f, false), b, 16 * s, 12 * s);
+            using (var b = new SolidBrush(Theme.Text)) g.DrawString(Value, Theme.F(16f, true), b, 14 * s, 30 * s);
+            if (Note.Length > 0) using (var b = new SolidBrush(Theme.Dim)) g.DrawString(Note, Theme.F(8f, false), b, 16 * s, Height - 22 * s);
+        }
+    }
+
+    // a settings row: title, description, control on the right
+    class SettingRow : Panel
+    {
+        public SettingRow(string title, string desc, Control right, int width)
+        {
+            float s = Theme.Scale;
+            DoubleBuffered = true;
+            BackColor = Color.Transparent;
+            Size = new Size(width, Theme.Px(desc.Length > 0 ? 72 : 56));
+            Margin = new Padding(0, 0, 0, Theme.Px(10));
+            Paint += (o, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                var r = new RectangleF(0, 0, Width - 1, Height - 1);
+                using (var path = Theme.Round(r, 12 * s))
+                {
+                    using (var b = new SolidBrush(Theme.Card)) g.FillPath(b, path);
+                    using (var p = new Pen(Theme.Border)) g.DrawPath(p, path);
+                }
+                float ty = desc.Length > 0 ? 14 * s : (Height - 20 * s) / 2;
+                using (var b = new SolidBrush(Theme.Text)) g.DrawString(title, Theme.F(10.5f, true), b, 18 * s, ty);
+                if (desc.Length > 0) using (var b = new SolidBrush(Theme.Sub)) g.DrawString(desc, Theme.F(8.5f, false), b, new RectangleF(18 * s, 38 * s, Width - 40 * s - (right != null ? right.Width : 0), 30 * s));
+            };
+            if (right != null)
+            {
+                right.Location = new Point(Width - right.Width - Theme.Px(18), (Height - right.Height) / 2);
+                right.Anchor = AnchorStyles.Right;
+                Controls.Add(right);
             }
         }
+    }
 
-        public void Reload(string selectId)
+    // ---------------------------------------------------------------------------------------------
+    // Main window
+    // ---------------------------------------------------------------------------------------------
+    class MainForm : Form
+    {
+        static MainForm instance;
+
+        public static void Open(string page)
         {
-            loading = true;
-            list.BeginUpdate();
-            list.Items.Clear();
-            foreach (var d in Devices.Ordered(true))
+            if (instance == null || instance.IsDisposed) { instance = new MainForm(); instance.Show(); }
+            if (instance.WindowState == FormWindowState.Minimized) instance.WindowState = FormWindowState.Normal;
+            if (page != null) instance.Go(page);
+            instance.Activate();
+            instance.BringToFront();
+        }
+
+        public static void NotifyChanged()
+        {
+            var f = instance;
+            if (f == null || f.IsDisposed || !f.IsHandleCreated) return;
+            try { f.BeginInvoke((Action)f.OnDevicesChanged); } catch { }
+        }
+
+        class NavItem
+        {
+            public string Id, Title, Glyph;
+            public RectangleF Rect;
+        }
+
+        readonly List<NavItem> nav = new List<NavItem>();
+        readonly Panel side = new Panel(), content = new Panel();
+        string page = "devices";
+        int hoverNav = -1;
+        readonly FlowLayoutPanel tiles = new FlowLayoutPanel();
+        string tileKey = "";
+        readonly ContextMenuStrip tileMenu = new ContextMenuStrip();
+        // history page state
+        string histDevice;
+        int histRange = 0;   // 0 = 24 h, 1 = 7 d, 2 = 30 d, 3 = all
+        HistoryChart chart;
+        StatCard statNow, statRate, statLeft;
+        readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
+
+        public MainForm()
+        {
+            Text = "BatLook";
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.None;
+            Font = Theme.F(9.5f, false);
+            BackColor = Theme.Bg;
+            ForeColor = Theme.Text;
+            ClientSize = new Size(Theme.Px(1080), Theme.Px(700));
+            MinimumSize = new Size(Theme.Px(860), Theme.Px(560));
+            DoubleBuffered = true;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            nav.Add(new NavItem { Id = "devices", Title = "Устройства", Glyph = "" });
+            nav.Add(new NavItem { Id = "history", Title = "История заряда", Glyph = "" });
+            nav.Add(new NavItem { Id = "notify", Title = "Уведомления", Glyph = "" });
+            nav.Add(new NavItem { Id = "settings", Title = "Настройки", Glyph = "" });
+            nav.Add(new NavItem { Id = "dev", Title = "Разработчикам", Glyph = "" });
+            nav.Add(new NavItem { Id = "about", Title = "О программе", Glyph = "" });
+
+            typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(side, true, null);
+            side.Dock = DockStyle.Left;
+            side.Width = Theme.Px(232);
+            side.BackColor = Theme.Side;
+            side.Paint += PaintSide;
+            side.MouseMove += (s, e) =>
             {
-                string charge = d.Percent < 0 ? "—" : d.Percent + "%" + (d.Charging ? " ⚡" : "");
-                if (!d.Connected) charge += d.Percent < 0 ? " не найдено" : " (не подключено)";
-                if (d.P.CalibratedMax > 0) charge += " · калибр.";
-                int ti = Array.IndexOf(TypeIds, d.P.Type);
-                var it = new ListViewItem(new[] { d.P.Name, TypeNames[ti < 0 ? 4 : ti], charge, SourceName(d), d.Hidden ? "нет" : "да" });
-                it.Tag = d;
-                if (d.Hidden) it.ForeColor = Color.Gray;
-                list.Items.Add(it);
-                if (d.P.Id == selectId) it.Selected = true;
-            }
-            list.EndUpdate();
-            if (list.SelectedItems.Count == 0 && list.Items.Count > 0) list.Items[0].Selected = true;
-            loading = false;
-            SyncControls();
-        }
-
-        void SyncControls()
-        {
-            var d = Selected;
-            loading = true;
-            bool any = d != null;
-            renameBtn.Enabled = typeBox.Enabled = showBox.Enabled = upBtn.Enabled = downBtn.Enabled = any;
-            deleteBtn.Enabled = any && d.P.Source == "profiles.ini";
-            calibBtn.Enabled = any && d.P.Protocol != "bluetooth" && d.Connected && d.Raw > 0;
-            calibResetBtn.Enabled = any && d.P.CalibratedMax > 0;
-            if (any)
+                int h = -1;
+                for (int i = 0; i < nav.Count; i++) if (nav[i].Rect.Contains(e.Location)) h = i;
+                if (h != hoverNav) { hoverNav = h; side.Cursor = h >= 0 || UpdateRect().Contains(e.Location) ? Cursors.Hand : Cursors.Default; side.Invalidate(); }
+                else side.Cursor = h >= 0 || UpdateRect().Contains(e.Location) ? Cursors.Hand : Cursors.Default;
+            };
+            side.MouseLeave += (s, e) => { hoverNav = -1; side.Invalidate(); };
+            side.MouseClick += (s, e) =>
             {
-                int ti = Array.IndexOf(TypeIds, d.P.Type);
-                typeBox.SelectedIndex = ti < 0 ? 4 : ti;
-                showBox.Checked = !d.Hidden;
+                foreach (var n in nav) if (n.Rect.Contains(e.Location)) { Go(n.Id); return; }
+                if (Updater.Available != null && UpdateRect().Contains(e.Location)) AppActions.Run(AppActions.StartUpdate);
+            };
+
+            typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(content, true, null);
+            content.Dock = DockStyle.Fill;
+            content.BackColor = Theme.Bg;
+            content.AutoScroll = true;
+            content.Padding = new Padding(Theme.Px(36), Theme.Px(28), Theme.Px(28), Theme.Px(28));
+
+            Controls.Add(content);
+            Controls.Add(side);
+
+            tiles.BackColor = Theme.Bg;
+            tiles.AutoSize = true;
+            tiles.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            tiles.WrapContents = true;
+
+            refresh.Interval = 30000;
+            refresh.Tick += (s, e) => { if (page == "devices") { foreach (Control c in tiles.Controls) c.Invalidate(); } else if (page == "history") LoadHistory(); };
+            refresh.Start();
+            // pages are laid out for the current width: rebuild after resizing / maximizing
+            ResizeEnd += (s, e) => Go(page);
+            SizeChanged += (s, e) => { if (WindowState != lastState) { lastState = WindowState; if (WindowState != FormWindowState.Minimized) Go(page); } };
+        }
+
+        FormWindowState lastState = FormWindowState.Normal;
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            Go(page);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Theme.DarkTitle(this);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            refresh.Stop();
+            base.OnFormClosed(e);
+        }
+
+        RectangleF UpdateRect()
+        {
+            float s = Theme.Scale;
+            return new RectangleF(16 * s, side.Height - 92 * s, side.Width - 32 * s, 40 * s);
+        }
+
+        void PaintSide(object sender, PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            float s = Theme.Scale;
+
+            // logo
+            var logo = new RectangleF(22 * s, 26 * s, 34 * s, 34 * s);
+            using (var lp = Theme.Round(logo, 10 * s))
+            {
+                Theme.Glow(g, lp, Theme.Accent, 0.7f);
+                using (var b = new LinearGradientBrush(logo, Theme.Accent, Theme.Accent3, 45f)) g.FillPath(b, lp);
             }
-            loading = false;
+            var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            using (var b = new SolidBrush(Theme.Bg)) g.DrawString("", Theme.Icons(14f), b, logo, sfC);
+            using (var b = new SolidBrush(Theme.Text)) g.DrawString("BatLook", Theme.F(15f, true), b, logo.Right + 10 * s, logo.Y - 2 * s);
+            using (var b = new SolidBrush(Theme.Dim)) g.DrawString("версия " + Updater.Current, Theme.F(8f, false), b, logo.Right + 12 * s, logo.Y + 22 * s);
+
+            float y = 96 * s;
+            for (int i = 0; i < nav.Count; i++)
+            {
+                var n = nav[i];
+                n.Rect = new RectangleF(12 * s, y, side.Width - 24 * s, 44 * s);
+                bool sel = n.Id == page;
+                if (sel || i == hoverNav)
+                    using (var p = Theme.Round(n.Rect, 10 * s))
+                    {
+                        if (sel)
+                        {
+                            using (var b = new LinearGradientBrush(n.Rect, Color.FromArgb(60, Theme.Accent), Color.FromArgb(10, Theme.Accent2), 0f)) g.FillPath(b, p);
+                        }
+                        else using (var b = new SolidBrush(Theme.Card)) g.FillPath(b, p);
+                    }
+                if (sel)
+                {
+                    var bar = new RectangleF(n.Rect.X, n.Rect.Y + 10 * s, 3 * s, n.Rect.Height - 20 * s);
+                    using (var bp = Theme.Round(bar, 1.5f * s))
+                    {
+                        Theme.Glow(g, bp, Theme.Accent, 1f);
+                        using (var b = new SolidBrush(Theme.Accent)) g.FillPath(b, bp);
+                    }
+                }
+                Color fg = sel ? Theme.Text : (i == hoverNav ? Theme.Text : Theme.Sub);
+                using (var b = new SolidBrush(sel ? Theme.Accent : fg))
+                    g.DrawString(n.Glyph, Theme.Icons(12f), b, new RectangleF(n.Rect.X + 12 * s, n.Rect.Y, 26 * s, n.Rect.Height), sfC);
+                var sfL = new StringFormat { LineAlignment = StringAlignment.Center };
+                using (var b = new SolidBrush(fg))
+                    g.DrawString(n.Title, Theme.F(10f, sel), b, new RectangleF(n.Rect.X + 46 * s, n.Rect.Y, n.Rect.Width - 50 * s, n.Rect.Height), sfL);
+                y += 48 * s;
+            }
+
+            // update badge
+            if (Updater.Available != null)
+            {
+                var r = UpdateRect();
+                using (var p = Theme.Round(r, 10 * s))
+                {
+                    Theme.Glow(g, p, Theme.Accent2, 0.8f);
+                    using (var b = new LinearGradientBrush(r, Theme.Accent, Theme.Accent2, 0f)) g.FillPath(b, p);
+                }
+                using (var b = new SolidBrush(Theme.Bg)) g.DrawString("Обновить до " + Updater.Available, Theme.F(9.5f, true), b, r, sfC);
+            }
+            using (var b = new SolidBrush(Theme.Dim))
+                g.DrawString("github.com/vladmonster2002-eng/batlook", Theme.F(7.5f, false), b, 18 * s, side.Height - 34 * s);
         }
 
-        void Rename()
+        // ---------------------------------------------------------------- pages
+
+        public void Go(string id)
         {
-            var d = Selected;
-            if (d == null) return;
-            string name = Prompt("Название устройства:", d.P.Name);
-            if (name == null || name.Trim().Length == 0) return;
-            Devices.SetName(d, name.Trim());
-            Reload(d.P.Id);
+            page = id;
+            side.Invalidate();
+            content.SuspendLayout();
+            // the tile panel is reused between visits: take it out before the old page is disposed
+            if (tiles.Parent != null) tiles.Parent.Controls.Remove(tiles);
+            var old = new List<Control>();
+            foreach (Control c in content.Controls) old.Add(c);
+            content.Controls.Clear();
+            foreach (var c in old) c.Dispose();
+            content.AutoScrollPosition = new Point(0, 0);
+            chart = null;
+            switch (id)
+            {
+                case "devices": BuildDevices(); break;
+                case "history": BuildHistory(); break;
+                case "notify": BuildNotify(); break;
+                case "settings": BuildSettings(); break;
+                case "dev": BuildDev(); break;
+                default: BuildAbout(); break;
+            }
+            content.ResumeLayout();
         }
 
-        void ChangeType()
+        int Inner { get { return Math.Max(Theme.Px(400), content.ClientSize.Width - content.Padding.Horizontal - Theme.Px(8)); } }
+
+        // vertical stack inside the content area
+        FlowLayoutPanel Stack()
         {
-            var d = Selected;
-            if (loading || d == null || typeBox.SelectedIndex < 0) return;
-            Devices.SetType(d, TypeIds[typeBox.SelectedIndex]);
-            Reload(d.P.Id);
+            var f = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Theme.Bg,
+                Location = new Point(content.Padding.Left, content.Padding.Top),
+                Margin = new Padding(0)
+            };
+            content.Controls.Add(f);
+            return f;
         }
 
-        void ChangeShown()
+        Control Header(string title, string sub)
         {
-            var d = Selected;
-            if (loading || d == null) return;
-            Devices.SetHidden(d, !showBox.Checked);
-            Reload(d.P.Id);
+            var p = new Panel { Size = new Size(Inner, Theme.Px(sub.Length > 0 ? 78 : 56)), BackColor = Theme.Bg, Margin = new Padding(0, 0, 0, Theme.Px(12)) };
+            p.Paint += (o, e) =>
+            {
+                var g = e.Graphics;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (var b = new SolidBrush(Theme.Text)) g.DrawString(title, Theme.F(20f, true), b, -2, 0);
+                if (sub.Length > 0) using (var b = new SolidBrush(Theme.Sub)) g.DrawString(sub, Theme.F(10f, false), b, 0, Theme.Px(44));
+            };
+            return p;
         }
 
-        void CalibrateNow()
+        Control SectionTitle(string t)
         {
-            var d = Selected;
-            if (d == null || d.Raw <= 0) return;
-            if (MessageBox.Show(this, "Устройство «" + d.P.Name + "» сейчас заряжено полностью?\n\n" +
-                                "BatLook запомнит текущее значение (" + d.Raw + ") как 100%. Делайте это только сразу после полной зарядки.",
-                                "BatLook — калибровка", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            Calibration.Set(d, d.Raw, false);
-            Reload(d.P.Id);
+            var l = new Label { Text = t.ToUpperInvariant(), AutoSize = true, ForeColor = Theme.Dim, Font = Theme.F(8.5f, true), Margin = new Padding(2, Theme.Px(14), 0, Theme.Px(8)) };
+            return l;
         }
 
-        void CalibrateReset()
+        // ---- devices
+        void BuildDevices()
         {
-            var d = Selected;
-            if (d == null) return;
-            Calibration.Reset(d);
-            Reload(d.P.Id);
+            var st = Stack();
+            int connected = 0;
+            var list = Devices.Ordered(false);
+            foreach (var d in list) if (d.Connected) connected++;
+            st.Controls.Add(Header("Устройства", list.Count == 0 ? "Пока ничего не найдено — подключите донгл или найдите устройство мастером"
+                                                                  : "Подключено " + connected + " из " + list.Count + "   ·   щёлкните «⋯» или правой кнопкой по плитке, чтобы настроить"));
+            st.Controls.Add(tiles);
+            tileKey = "";
+            RebuildTiles();
         }
 
-        void MoveItem(int dir)
+        void RebuildTiles()
         {
-            var d = Selected;
-            if (d == null) return;
-            Devices.MoveInOrder(d, dir);
-            Reload(d.P.Id);
+            var list = Devices.Ordered(false);
+            var ids = new List<string>();
+            foreach (var d in list) ids.Add(d.P.Id);
+            string key = string.Join("|", ids.ToArray());
+            if (key == tileKey) { foreach (Control c in tiles.Controls) c.Invalidate(); return; }
+            tileKey = key;
+            tiles.SuspendLayout();
+            var oldTiles = new List<Control>();
+            foreach (Control c in tiles.Controls) oldTiles.Add(c);
+            tiles.Controls.Clear();
+            foreach (var c in oldTiles) c.Dispose();
+            foreach (var d in list)
+            {
+                var t = new DeviceTile(d);
+                t.MenuRequested = ShowTileMenu;
+                t.DoubleClick += (s, e) => { histDevice = ((DeviceTile)s).D.P.Id; Go("history"); };
+                tiles.Controls.Add(t);
+            }
+            var add = new AddTile();
+            add.Click += (s, e) => AppActions.Run(AppActions.OpenWizard);
+            tiles.Controls.Add(add);
+            LayoutTiles();
+            tiles.ResumeLayout();
         }
 
-        void Delete()
+        void LayoutTiles()
         {
-            var d = Selected;
-            if (d == null || d.P.Source != "profiles.ini") return;
-            if (MessageBox.Show(this, "Удалить профиль «" + d.P.Name + "»?\n\nBatLook перезапустится.", "BatLook",
-                                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            try { Profiles.DeleteUser(d.P.Id); History.Forget(d.P.Id); }
-            catch (Exception ex) { MessageBox.Show(this, "Не удалось удалить: " + ex.Message, "BatLook"); return; }
-            Process.Start(Application.ExecutablePath, "--updated");
-            Application.Exit();
+            tiles.MaximumSize = new Size(Inner + Theme.Px(16), 0);
+            tiles.MinimumSize = new Size(Inner, 0);
         }
 
-        string Prompt(string label, string value)
+        void OnDevicesChanged()
+        {
+            if (page == "devices") RebuildTiles();
+            side.Invalidate();
+        }
+
+        void ShowTileMenu(DeviceTile t)
+        {
+            var d = t.D;
+            tileMenu.Items.Clear();
+            var rename = new ToolStripMenuItem("Переименовать…");
+            rename.Click += (s, e) =>
+            {
+                string n = DarkPrompt.Ask(this, "Название устройства", d.P.Name);
+                if (n != null && n.Trim().Length > 0) { Devices.SetName(d, n.Trim()); t.Invalidate(); AppActions.Run(AppActions.RedrawWidget); }
+            };
+            var icon = new ToolStripMenuItem("Иконка");
+            foreach (var ty in new[] { "mouse", "headset", "keyboard", "gamepad", "other" })
+            {
+                var tt = ty;
+                var it = new ToolStripMenuItem(Theme.TypeName(ty)) { Checked = d.P.Type == ty };
+                it.Click += (s, e) => { Devices.SetType(d, tt); t.Invalidate(); AppActions.Run(AppActions.RedrawWidget); };
+                icon.DropDownItems.Add(it);
+            }
+            var show = new ToolStripMenuItem("Показывать на панели задач") { Checked = !d.Hidden };
+            show.Click += (s, e) => { Devices.SetHidden(d, !d.Hidden); t.Invalidate(); AppActions.Run(AppActions.RedrawWidget); };
+            var hist = new ToolStripMenuItem("История заряда");
+            hist.Click += (s, e) => { histDevice = d.P.Id; Go("history"); };
+            var left = new ToolStripMenuItem("Левее на плитках");
+            left.Click += (s, e) => { Devices.MoveInOrder(d, -1); tileKey = ""; RebuildTiles(); };
+            var right = new ToolStripMenuItem("Правее на плитках");
+            right.Click += (s, e) => { Devices.MoveInOrder(d, 1); tileKey = ""; RebuildTiles(); };
+            var cal = new ToolStripMenuItem("Сейчас заряжено на 100% (калибровка)") { Enabled = d.P.Protocol != "bluetooth" && d.Connected && d.Raw > 0 };
+            cal.Click += (s, e) =>
+            {
+                if (MessageBox.Show(this, "Устройство «" + d.P.Name + "» сейчас заряжено полностью?\n\nBatLook запомнит текущее значение (" + d.Raw + ") как 100%.",
+                                    "BatLook — калибровка", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                { Calibration.Set(d, d.Raw, false); t.Invalidate(); }
+            };
+            var calReset = new ToolStripMenuItem("Сбросить калибровку") { Enabled = d.P.CalibratedMax > 0 };
+            calReset.Click += (s, e) => { Calibration.Reset(d); t.Invalidate(); };
+            tileMenu.Items.AddRange(new ToolStripItem[] { rename, icon, show, new ToolStripSeparator(), hist, left, right, new ToolStripSeparator(), cal, calReset });
+            if (d.P.Source == "profiles.ini")
+            {
+                var del = new ToolStripMenuItem("Удалить профиль…");
+                del.Click += (s, e) =>
+                {
+                    if (MessageBox.Show(this, "Удалить профиль «" + d.P.Name + "»?\n\nBatLook перезапустится.", "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    try { Profiles.DeleteUser(d.P.Id); History.Forget(d.P.Id); }
+                    catch (Exception ex) { MessageBox.Show(this, "Не удалось удалить: " + ex.Message, "BatLook"); return; }
+                    Process.Start(Application.ExecutablePath, "--updated");
+                    Application.Exit();
+                };
+                tileMenu.Items.Add(new ToolStripSeparator());
+                tileMenu.Items.Add(del);
+            }
+            Theme.Tall(tileMenu);
+            tileMenu.Show(Cursor.Position);
+        }
+
+        // ---- history
+        void BuildHistory()
+        {
+            var st = Stack();
+            st.Controls.Add(Header("История заряда", "Записывается каждые 5 минут, пока устройство подключено. Зелёным — зарядка."));
+
+            var devs = new List<DeviceState>();
+            var names = new Dictionary<string, string>();
+            var data = History.Load(names);
+            foreach (var d in Devices.Ordered(true)) if (data.ContainsKey(d.P.Id)) devs.Add(d);
+            if (devs.Count == 0)
+            {
+                st.Controls.Add(new SettingRow("Пока нет данных", "Загляните сюда через полчаса — BatLook начнёт рисовать график, как только накопит несколько точек.", null, Inner));
+                return;
+            }
+            if (histDevice == null || !devs.Exists(x => x.P.Id == histDevice)) histDevice = devs[0].P.Id;
+
+            var devRow = new FlowLayoutPanel { AutoSize = true, BackColor = Theme.Bg, Margin = new Padding(0, 0, 0, Theme.Px(4)), MaximumSize = new Size(Inner, 0) };
+            foreach (var d in devs)
+            {
+                var pill = new NeonPill(d.P.Name) { Selected = d.P.Id == histDevice, Tag2 = d.P.Id };
+                pill.Click += (s, e) => { histDevice = (string)((NeonPill)s).Tag2; Go("history"); };
+                devRow.Controls.Add(pill);
+            }
+            st.Controls.Add(devRow);
+            var rangeRow = new FlowLayoutPanel { AutoSize = true, BackColor = Theme.Bg, Margin = new Padding(0, 0, 0, Theme.Px(10)) };
+            string[] rn = { "24 часа", "7 дней", "30 дней", "Всё время" };
+            for (int i = 0; i < rn.Length; i++)
+            {
+                var pill = new NeonPill(rn[i]) { Selected = i == histRange, Tag2 = i };
+                pill.Click += (s, e) => { histRange = (int)((NeonPill)s).Tag2; Go("history"); };
+                rangeRow.Controls.Add(pill);
+            }
+            st.Controls.Add(rangeRow);
+
+            chart = new HistoryChart { Size = new Size(Inner, Theme.Px(320)), Margin = new Padding(0, 0, 0, Theme.Px(14)) };
+            st.Controls.Add(chart);
+            var stats = new FlowLayoutPanel { AutoSize = true, BackColor = Theme.Bg };
+            statNow = new StatCard { Title = "Сейчас" };
+            statRate = new StatCard { Title = "Средний расход", Accent = Theme.Accent2 };
+            statLeft = new StatCard { Title = "Хватит примерно на", Accent = Theme.Accent3 };
+            stats.Controls.AddRange(new Control[] { statNow, statRate, statLeft });
+            st.Controls.Add(stats);
+            LoadHistory();
+        }
+
+        void LoadHistory()
+        {
+            if (chart == null || histDevice == null) return;
+            var names = new Dictionary<string, string>();
+            var data = History.Load(names);
+            List<HistPoint> all;
+            if (!data.TryGetValue(histDevice, out all)) all = new List<HistPoint>();
+            DateTime t1 = DateTime.Now, t0;
+            switch (histRange)
+            {
+                case 0: t0 = t1.AddHours(-24); break;
+                case 1: t0 = t1.AddDays(-7); break;
+                case 2: t0 = t1.AddDays(-30); break;
+                default: t0 = all.Count > 0 ? all[0].T : t1.AddHours(-24); break;
+            }
+            var pts = History.RemoveSpikes(all.FindAll(p => p.T >= t0 && p.T <= t1));
+            chart.From = t0; chart.To = t1; chart.Points = pts;
+            chart.Invalidate();
+
+            double drop = 0, hours = 0;
+            for (int i = 1; i < pts.Count; i++)
+            {
+                var a = pts[i - 1]; var b = pts[i];
+                double dh = (b.T - a.T).TotalHours;
+                if (a.Charging || b.Charging || dh <= 0 || dh > 0.5 || b.Pct > a.Pct) continue;
+                drop += a.Pct - b.Pct; hours += dh;
+            }
+            if (pts.Count > 0)
+            {
+                var cur = pts[pts.Count - 1];
+                statNow.Value = cur.Pct + "%";
+                statNow.Note = cur.Charging ? "заряжается" : "записано " + cur.T.ToString("HH:mm");
+            }
+            else { statNow.Value = "—"; statNow.Note = ""; }
+            if (hours >= 1 && drop > 0)
+            {
+                double rate = drop / hours;
+                statRate.Value = rate.ToString("0.0") + "% / ч";
+                statRate.Note = "без учёта зарядки";
+                statLeft.Value = pts.Count > 0 && !pts[pts.Count - 1].Charging ? History.FormatHours(pts[pts.Count - 1].Pct / rate) : "—";
+                statLeft.Note = "при таком расходе";
+            }
+            else
+            {
+                statRate.Value = "—"; statRate.Note = "нужен час данных без зарядки";
+                statLeft.Value = "—"; statLeft.Note = "";
+            }
+            statNow.Invalidate(); statRate.Invalidate(); statLeft.Invalidate();
+        }
+
+        // ---- notifications
+        NeonToggle BoolToggle(string key, bool def, Action after)
+        {
+            var t = new NeonToggle(Settings.GetBool(key, def));
+            t.Changed += (s, e) => { Settings.SetBool(key, ((NeonToggle)s).On); if (after != null) after(); };
+            return t;
+        }
+
+        ComboBox LevelBox(string key, int def, int[] values)
+        {
+            var cb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Theme.Card, ForeColor = Theme.Text, Width = Theme.Px(80), Font = Theme.F(10f, false) };
+            int cur = Settings.GetInt(key, def);
+            foreach (int v in values) cb.Items.Add(v + "%");
+            int idx = Array.IndexOf(values, cur);
+            cb.SelectedIndex = idx >= 0 ? idx : 0;
+            cb.SelectedIndexChanged += (s, e) => Settings.Set(key, values[cb.SelectedIndex].ToString());
+            return cb;
+        }
+
+        void BuildNotify()
+        {
+            var st = Stack();
+            st.Controls.Add(Header("Уведомления", "Всплывают справа над панелью задач. Во время игр и видео на весь экран — ждут, пока вы выйдете."));
+            int w = Inner;
+            st.Controls.Add(SectionTitle("Когда показывать"));
+            st.Controls.Add(new SettingRow("Мало заряда", "Один раз, когда заряд опустится до порога", BoolToggle("notify_low", true, null), w));
+            st.Controls.Add(new SettingRow("Порог «мало заряда»", "", LevelBox("notify_low_level", 20, new[] { 10, 15, 20, 25, 30, 40 }), w));
+            st.Controls.Add(new SettingRow("Критически мало", "Напоминание поставить на зарядку", BoolToggle("notify_critical", true, null), w));
+            st.Controls.Add(new SettingRow("Порог «критически мало»", "", LevelBox("notify_critical_level", 10, new[] { 3, 5, 7, 10, 15 }), w));
+            st.Controls.Add(new SettingRow("Заряжено полностью", "Когда устройство на зарядке дошло до 100%", BoolToggle("notify_full", true, null), w));
+            st.Controls.Add(new SettingRow("Подключение и отключение", "Когда устройство появилось или пропало", BoolToggle("notify_connect", false, null), w));
+            st.Controls.Add(SectionTitle("Проверка"));
+            var sample = new NeonButton("Показать пример", NeonButton.Kind.Primary) { Glyph = "" };
+            sample.Click += (s, e) => AppActions.Run(AppActions.NotifySample);
+            st.Controls.Add(sample);
+        }
+
+        // ---- settings
+        void BuildSettings()
+        {
+            var st = Stack();
+            st.Controls.Add(Header("Настройки", ""));
+            int w = Inner;
+            st.Controls.Add(SectionTitle("Общие"));
+            var auto = new NeonToggle(Settings.Autostart);
+            auto.Changed += (s, e) => { try { Settings.Autostart = ((NeonToggle)s).On; } catch { } ((NeonToggle)s).On = Settings.Autostart; };
+            st.Controls.Add(new SettingRow("Запускать вместе с Windows", "BatLook появится на панели задач сразу после входа в систему", auto, w));
+            st.Controls.Add(new SettingRow("Показывать отключённые устройства", "Выключите, чтобы значки выключенных устройств пропадали с панели задач",
+                                           BoolToggle("show_disconnected", true, () => AppActions.Run(AppActions.RedrawWidget)), w));
+            var reset = new NeonButton("Вернуть", NeonButton.Kind.Normal) { Width = Theme.Px(120) };
+            reset.Click += (s, e) => AppActions.Run(AppActions.ResetPosition);
+            st.Controls.Add(new SettingRow("Положение на панели задач", "Плашку можно перетащить мышкой; эта кнопка вернёт её к стрелке трея", reset, w));
+
+            st.Controls.Add(SectionTitle("Обновления"));
+            var check = new NeonButton(Updater.Available != null ? "Обновить до " + Updater.Available : "Проверить", Updater.Available != null ? NeonButton.Kind.Primary : NeonButton.Kind.Normal) { Width = Theme.Px(170) };
+            check.Click += (s, e) => AppActions.Run(Updater.Available != null ? AppActions.StartUpdate : AppActions.CheckUpdates);
+            st.Controls.Add(new SettingRow("Версия " + Updater.Current, "Обновления приходят из репозитория на GitHub и ставятся одной кнопкой", check, w));
+        }
+
+        // ---- developer
+        void BuildDev()
+        {
+            var st = Stack();
+            st.Controls.Add(Header("Разработчикам", "Инструменты, которыми разбирались протоколы устройств. Всё только читает данные — устройствам ничего не отправляется."));
+            int w = Inner;
+            Func<string, NeonButton.Kind, Action, NeonButton> btn = (t, k, a) =>
+            {
+                var b = new NeonButton(t, k) { Width = Theme.Px(170) };
+                b.Click += (s, e) => a();
+                return b;
+            };
+            st.Controls.Add(new SettingRow("Просмотр сообщений устройств", "Живой поток HID-сообщений любого устройства, чтение feature-отчётов",
+                btn("Открыть", NeonButton.Kind.Primary, () => AppActions.Run(AppActions.OpenInspector)), w));
+            st.Controls.Add(new SettingRow("Мастер поиска устройства", "Запись сообщений донгла и поиск байта с зарядом",
+                btn("Запустить", NeonButton.Kind.Normal, () => AppActions.Run(AppActions.OpenWizard)), w));
+            st.Controls.Add(new SettingRow("Папка данных", "Настройки, свои профили, история, журналы мастера",
+                btn("Открыть", NeonButton.Kind.Normal, () => { try { Directory.CreateDirectory(Settings.DataDir); Process.Start("explorer.exe", "\"" + Settings.DataDir + "\""); } catch { } }), w));
+            st.Controls.Add(new SettingRow("Журнал работы", "batlook_debug.txt рядом с программой",
+                btn("Открыть", NeonButton.Kind.Normal, () =>
+                {
+                    string f = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "batlook_debug.txt");
+                    try { if (File.Exists(f)) Process.Start("notepad.exe", "\"" + f + "\""); } catch { }
+                }), w));
+        }
+
+        // ---- about
+        void BuildAbout()
+        {
+            var st = Stack();
+            st.Controls.Add(Header("О программе", "BatLook " + Updater.Current + " — заряд беспроводных устройств на панели задач"));
+            int w = Inner;
+            var gh = new NeonButton("Открыть", NeonButton.Kind.Normal) { Width = Theme.Px(150), Glyph = "" };
+            gh.Click += (s, e) => { try { Process.Start("https://github.com/vladmonster2002-eng/batlook"); } catch { } };
+            st.Controls.Add(new SettingRow("Репозиторий на GitHub", "Исходный код, профили устройств, сообщить о проблеме", gh, w));
+            st.Controls.Add(new SettingRow("Спасибо", "Протоколы гарнитур — по открытым описаниям HeadsetControl и cloud3s-web-control (только факты о протоколах, без чужого кода).", null, w));
+            st.Controls.Add(SectionTitle("Удаление"));
+            var un = new NeonButton("Удалить BatLook", NeonButton.Kind.Danger) { Width = Theme.Px(170) };
+            un.Click += (s, e) => AppActions.Run(AppActions.Uninstall);
+            st.Controls.Add(new SettingRow("Удалить программу", "Уберёт автозапуск, настройки и папку программы", un, w));
+        }
+    }
+
+    // small dark input dialog
+    static class DarkPrompt
+    {
+        public static string Ask(IWin32Window owner, string label, string value)
         {
             using (var f = new Form())
             {
@@ -3643,21 +4640,27 @@ charging_mask = 02
                 f.FormBorderStyle = FormBorderStyle.FixedDialog;
                 f.StartPosition = FormStartPosition.CenterParent;
                 f.MinimizeBox = f.MaximizeBox = false;
-                f.AutoScaleDimensions = new SizeF(96F, 96F);
-                f.AutoScaleMode = AutoScaleMode.Dpi;
-                f.Font = Font;
-                f.ClientSize = new Size(380, 120);
-                var l = new Label { Text = label, AutoSize = true, Location = new Point(12, 12) };
-                var t = new TextBox { Text = value };
-                t.SetBounds(12, 36, 356, 26);
-                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK };
-                ok.SetBounds(186, 78, 88, 30);
-                var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel };
-                cancel.SetBounds(280, 78, 88, 30);
+                f.ShowInTaskbar = false;
+                f.AutoScaleMode = AutoScaleMode.None;
+                f.ClientSize = new Size(Theme.Px(420), Theme.Px(150));
+                f.BackColor = Theme.Bg;
+                f.HandleCreated += (s, e) => Theme.DarkTitle(f);
+                var l = new Label { Text = label, AutoSize = true, Location = new Point(Theme.Px(18), Theme.Px(16)), ForeColor = Theme.Sub, Font = Theme.F(9.5f, false) };
+                var t = new TextBox { Text = value, BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.F(11f, false) };
+                t.SetBounds(Theme.Px(18), Theme.Px(44), Theme.Px(384), Theme.Px(30));
+                var ok = new NeonButton("Сохранить", NeonButton.Kind.Primary);
+                ok.SetBounds(Theme.Px(178), Theme.Px(96), Theme.Px(120), Theme.Px(36));
+                ok.Click += (s, e) => { f.DialogResult = DialogResult.OK; f.Close(); };
+                var cancel = new NeonButton("Отмена", NeonButton.Kind.Normal);
+                cancel.SetBounds(Theme.Px(306), Theme.Px(96), Theme.Px(96), Theme.Px(36));
+                cancel.Click += (s, e) => { f.DialogResult = DialogResult.Cancel; f.Close(); };
+                t.KeyDown += (s, e) =>
+                {
+                    if (e.KeyCode == Keys.Enter) { f.DialogResult = DialogResult.OK; f.Close(); }
+                    else if (e.KeyCode == Keys.Escape) { f.DialogResult = DialogResult.Cancel; f.Close(); }
+                };
                 f.Controls.AddRange(new Control[] { l, t, ok, cancel });
-                f.AcceptButton = ok;
-                f.CancelButton = cancel;
-                return f.ShowDialog(this) == DialogResult.OK ? t.Text : null;
+                return f.ShowDialog(owner) == DialogResult.OK ? t.Text : null;
             }
         }
     }
@@ -3702,6 +4705,7 @@ charging_mask = 02
                 {
                     Native.SetProcessDPIAware();
                     Application.EnableVisualStyles();
+                    ToolStripManager.Renderer = new NeonMenuRenderer();
                     bool first = Settings.FirstRun;
                     Settings.MarkInstalled();
                     if (first) { try { Settings.Autostart = true; } catch { } Widget.OfferWizard = true; }
