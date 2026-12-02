@@ -292,7 +292,12 @@ namespace BatLook
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
             e.TextColor = !e.Item.Enabled ? Theme.Sub : e.Item.Selected ? Color.White : "accent".Equals(e.Item.Tag) ? Theme.Accent3 : Theme.Text;
-            base.OnRenderItemText(e);
+            if (!(e.Item is ToolStripMenuItem)) { base.OnRenderItemText(e); return; }
+            // the default renderer puts the text a few pixels above the middle of tall items: center it ourselves
+            var r = new Rectangle(e.TextRectangle.X, 0, Math.Max(1, e.Item.Width - e.TextRectangle.X - 4), e.Item.Height);
+            TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, r, e.TextColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.HidePrefix);
         }
 
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
