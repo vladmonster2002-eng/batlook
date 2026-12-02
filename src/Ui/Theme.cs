@@ -263,10 +263,23 @@ namespace BatLook
 
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
         {
-            if (!e.Item.Selected || !e.Item.Enabled) return;
+            bool accent = "accent".Equals(e.Item.Tag) && e.Item.Enabled;
+            if ((!e.Item.Selected || !e.Item.Enabled) && !accent) return;
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var r = new RectangleF(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            if (accent && !e.Item.Selected)
+            {
+                // highlighted item (Open BatLook, Update): soft warm fill and outline even without the mouse
+                using (var path = Theme.Round(r, 6 * Theme.Scale))
+                {
+                    using (var b = new LinearGradientBrush(r, Color.FromArgb(38, Theme.Accent), Color.FromArgb(22, Theme.Accent2), 0f))
+                        g.FillPath(b, path);
+                    using (var p = new Pen(Color.FromArgb(90, Theme.Accent)))
+                        g.DrawPath(p, path);
+                }
+                return;
+            }
             using (var path = Theme.Round(r, 6 * Theme.Scale))
             {
                 using (var b = new LinearGradientBrush(r, Color.FromArgb(70, Theme.Accent), Color.FromArgb(55, Theme.Accent2), 0f))
@@ -278,7 +291,7 @@ namespace BatLook
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = !e.Item.Enabled ? Theme.Sub : (e.Item.Selected ? Color.White : Theme.Text);
+            e.TextColor = !e.Item.Enabled ? Theme.Sub : e.Item.Selected ? Color.White : "accent".Equals(e.Item.Tag) ? Theme.Accent3 : Theme.Text;
             base.OnRenderItemText(e);
         }
 

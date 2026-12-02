@@ -46,6 +46,9 @@ namespace BatLook
 
         static readonly Dictionary<string, string> En = new Dictionary<string, string>
         {
+            {"Запуск с Windows", "Start with Windows"},
+            {"Вернуть на место", "Reset position"},
+            {"Показывать отключённые", "Show disconnected"},
             {" мин", " min"},
             {" ч", " h"},
             {" дн", " d"},
@@ -302,6 +305,9 @@ namespace BatLook
 
         static readonly Dictionary<string, string> Uk = new Dictionary<string, string>
         {
+            {"Запуск с Windows", "Запуск з Windows"},
+            {"Вернуть на место", "Повернути на місце"},
+            {"Показывать отключённые", "Показувати відключені"},
             {" мин", " хв"},
             {" ч", " год"},
             {" дн", " дн"},
