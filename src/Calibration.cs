@@ -33,7 +33,7 @@ namespace BatLook
         public static void Observe(DeviceState d)
         {
             var p = d.P;
-            if (p.Protocol == "bluetooth") return;
+            if (p.Protocol == "bluetooth" || p.Protocol == "logitech" || p.Protocol == "razer") return;
             lock (d)
             {
                 if (!d.Charging)

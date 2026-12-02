@@ -1,4 +1,4 @@
-﻿// BatLook — dark warm-neon theme and menu renderer
+// BatLook — dark warm-neon theme and menu renderer
 
 using System;
 using System.Collections.Generic;
@@ -113,11 +113,11 @@ namespace BatLook
         {
             switch (type)
             {
-                case "mouse": return "Мышь";
-                case "headset": return "Наушники";
-                case "keyboard": return "Клавиатура";
-                case "gamepad": return "Геймпад";
-                default: return "Устройство";
+                case "mouse": return L.T("Мышь");
+                case "headset": return L.T("Наушники");
+                case "keyboard": return L.T("Клавиатура");
+                case "gamepad": return L.T("Геймпад");
+                default: return L.T("Устройство");
             }
         }
 
@@ -139,11 +139,31 @@ namespace BatLook
         }
 
         // quick dark restyle for the older standard-control windows (wizard, inspector, dialogs)
+        // app icon: from the exe (built with /win32icon), or BatLook.ico next to it for exes built by older updaters
+        static Icon appIcon;
+        public static Icon AppIcon
+        {
+            get
+            {
+                if (appIcon == null)
+                {
+                    try
+                    {
+                        string ico = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.ExecutablePath), "BatLook.ico");
+                        appIcon = System.IO.File.Exists(ico) ? new Icon(ico) : Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                    }
+                    catch { }
+                }
+                return appIcon;
+            }
+        }
+
         public static void Apply(Control root)
         {
             var f = root as Form;
             if (f != null)
             {
+                if (AppIcon != null) { f.Icon = AppIcon; f.ShowIcon = true; }
                 f.BackColor = Bg; f.ForeColor = Text;
                 f.HandleCreated += (s, e) => DarkTitle(f);
                 if (f.IsHandleCreated) DarkTitle(f);

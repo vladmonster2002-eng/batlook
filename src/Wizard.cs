@@ -1,4 +1,4 @@
-﻿// BatLook — "find a new device" wizard: recording and analysis
+// BatLook — "find a new device" wizard: recording and analysis
 
 using System;
 using System.Collections.Generic;
@@ -106,10 +106,10 @@ namespace BatLook
         public override string ToString()
         {
             string m = string.Join(" ", Array.ConvertAll(Match, v => v < 0 ? "??" : v.ToString("X2")));
-            string s = (Top <= 100 ? "Заряд " + Current + "%" : "Значение " + Current + " из 255") + (MatchesUser ? "" : " (не совпадает с указанным)") +
-                       "   —   байт " + PctByte + " в сообщении [" + m + " …]";
-            if (ChgByte >= 0) s += ",  зарядка: байт " + ChgByte + " (бит " + ChgMask.ToString("X2") + ")";
-            return s + "   · сообщений: " + Reports;
+            string s = (Top <= 100 ? L.T("Заряд ") + Current + "%" : L.T("Значение ") + Current + L.T(" из 255")) + (MatchesUser ? "" : L.T(" (не совпадает с указанным)")) +
+                       L.T("   —   байт ") + PctByte + L.T(" в сообщении [") + m + " …]";
+            if (ChgByte >= 0) s += L.T(",  зарядка: байт ") + ChgByte + L.T(" (бит ") + ChgMask.ToString("X2") + ")";
+            return s + L.T("   · сообщений: ") + Reports;
         }
     }
 
@@ -214,7 +214,7 @@ namespace BatLook
         {
             get
             {
-                string n = Product.Length > 0 ? Product : "Неизвестное устройство";
+                string n = Product.Length > 0 ? Product : L.T("Неизвестное устройство");
                 if (Manufacturer.Length > 0 && !n.ToLowerInvariant().Contains(Manufacturer.ToLowerInvariant())) n = Manufacturer + " " + n;
                 return n;
             }
@@ -250,7 +250,7 @@ namespace BatLook
 
         public override string ToString()
         {
-            return Title + "   (" + Vid.ToString("X4") + ":" + Pid.ToString("X4") + ", каналов: " + Cols.Count + ")" + (Known ? "   — уже поддерживается" : "");
+            return Title + "   (" + Vid.ToString("X4") + ":" + Pid.ToString("X4") + L.T(", каналов: ") + Cols.Count + ")" + (Known ? L.T("   — уже поддерживается") : "");
         }
     }
 
@@ -268,7 +268,7 @@ namespace BatLook
         readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
 
         static readonly string[] TypeIds = { "mouse", "headset", "keyboard", "gamepad", "other" };
-        static readonly string[] TypeNames = { "Мышь", "Наушники", "Клавиатура", "Геймпад", "Другое" };
+        static readonly string[] TypeNames = { L.T("Мышь"), L.T("Наушники"), L.T("Клавиатура"), L.T("Геймпад"), L.T("Другое") };
 
         int step = 0, countdown = 0, userPct = -1;
         DevGroup sel;
@@ -279,7 +279,7 @@ namespace BatLook
 
         public WizardForm()
         {
-            Text = "BatLook — поиск устройства";
+            Text = L.T("BatLook — поиск устройства");
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Segoe UI", 9.75f);
@@ -297,7 +297,7 @@ namespace BatLook
             extraBtn.SetBounds(20, 434, 220, 32);
             backBtn.SetBounds(330, 434, 100, 32);
             nextBtn.SetBounds(440, 434, 180, 32);
-            backBtn.Text = "Назад";
+            backBtn.Text = L.T("Назад");
             Controls.AddRange(new Control[] { title, info, body, status, extraBtn, backBtn, nextBtn });
 
             backBtn.Click += (s, e) => GoBack();
@@ -315,7 +315,7 @@ namespace BatLook
             typeBox.Items.AddRange(TypeNames);
             typeBox.SelectedIndex = 0;
             pctBox.Minimum = 0; pctBox.Maximum = 100; pctBox.Value = 80;
-            pctUnknown.Text = "Не знаю";
+            pctUnknown.Text = L.T("Не знаю");
             pctUnknown.CheckedChanged += (s, e) => pctBox.Enabled = !pctUnknown.Checked;
             candList.SetBounds(0, 0, 600, 240);
             candList.HorizontalScrollbar = true;
@@ -346,72 +346,72 @@ namespace BatLook
             extraBtn.Visible = false;
             backBtn.Enabled = step > 0 && step < 7;
             nextBtn.Enabled = true;
-            nextBtn.Text = "Далее";
+            nextBtn.Text = L.T("Далее");
             if (rec != null && step >= 1 && step <= 5) rec.Phase = step;
 
             switch (step)
             {
                 case 0:
-                    title.Text = "Какое устройство настроить?";
-                    info.Text = "Вставьте донгл и включите само устройство. Выберите его в списке — обычно в названии есть производитель или слова «Wireless», «2.4G», «Receiver». " +
-                                "BatLook только слушает устройство и ничего ему не отправляет.";
+                    title.Text = L.T("Какое устройство настроить?");
+                    info.Text = L.T("Вставьте донгл и включите само устройство. Выберите его в списке — обычно в названии есть производитель или слова «Wireless», «2.4G», «Receiver». ") +
+                                L.T("BatLook только слушает устройство и ничего ему не отправляет.");
                     if (devList.Items.Count == 0) LoadDevices();
                     body.Controls.Add(devList);
-                    AddLabel("Название:", 0, 206);
+                    AddLabel(L.T("Название:"), 0, 206);
                     nameBox.SetBounds(80, 202, 270, 26);
                     body.Controls.Add(nameBox);
-                    AddLabel("Тип:", 370, 206);
+                    AddLabel(L.T("Тип:"), 370, 206);
                     typeBox.SetBounds(410, 202, 190, 26);
                     body.Controls.Add(typeBox);
-                    extraBtn.Text = "Обновить список";
+                    extraBtn.Text = L.T("Обновить список");
                     extraBtn.Visible = true;
                     status.Text = "";
                     break;
                 case 1:
-                    title.Text = "Шаг 1 из 4 — спокойная запись";
-                    info.Text = "Не трогайте устройство 15 секунд. BatLook записывает всё, что присылает донгл.";
+                    title.Text = L.T("Шаг 1 из 4 — спокойная запись");
+                    info.Text = L.T("Не трогайте устройство 15 секунд. BatLook записывает всё, что присылает донгл.");
                     countdown = 60;
                     nextBtn.Enabled = false;
                     break;
                 case 2:
-                    title.Text = "Шаг 2 из 4 — зарядка";
-                    info.Text = "Подключите устройство к зарядке (кабель или док-станция). Подождите 5 секунд и нажмите «Далее».\n\nЕсли зарядить сейчас нельзя — нажмите «Пропустить».";
-                    extraBtn.Text = "Пропустить"; extraBtn.Visible = true;
+                    title.Text = L.T("Шаг 2 из 4 — зарядка");
+                    info.Text = L.T("Подключите устройство к зарядке (кабель или док-станция). Подождите 5 секунд и нажмите «Далее».\n\nЕсли зарядить сейчас нельзя — нажмите «Пропустить».");
+                    extraBtn.Text = L.T("Пропустить"); extraBtn.Visible = true;
                     break;
                 case 3:
-                    title.Text = "Шаг 3 из 4 — без зарядки";
-                    info.Text = "Отключите зарядку. Подождите 5 секунд и нажмите «Далее».";
-                    extraBtn.Text = "Пропустить"; extraBtn.Visible = true;
+                    title.Text = L.T("Шаг 3 из 4 — без зарядки");
+                    info.Text = L.T("Отключите зарядку. Подождите 5 секунд и нажмите «Далее».");
+                    extraBtn.Text = L.T("Пропустить"); extraBtn.Visible = true;
                     break;
                 case 4:
-                    title.Text = "Шаг 4 из 4 — выключение";
-                    info.Text = "Выключите устройство, подождите пару секунд и включите снова. Когда оно заработает, подождите 5 секунд и нажмите «Далее».";
-                    extraBtn.Text = "Пропустить"; extraBtn.Visible = true;
+                    title.Text = L.T("Шаг 4 из 4 — выключение");
+                    info.Text = L.T("Выключите устройство, подождите пару секунд и включите снова. Когда оно заработает, подождите 5 секунд и нажмите «Далее».");
+                    extraBtn.Text = L.T("Пропустить"); extraBtn.Visible = true;
                     break;
                 case 5:
-                    title.Text = "Сколько сейчас заряда?";
-                    info.Text = "Посмотрите процент в фирменной программе устройства или на его индикаторе. По этому числу BatLook найдёт нужный байт среди записанных данных.\n\n" +
-                                "Если не знаете — отметьте «Не знаю», но тогда результат будет менее надёжным.";
-                    AddLabel("Заряд, %:", 0, 8);
+                    title.Text = L.T("Сколько сейчас заряда?");
+                    info.Text = L.T("Посмотрите процент в фирменной программе устройства или на его индикаторе. По этому числу BatLook найдёт нужный байт среди записанных данных.\n\n") +
+                                L.T("Если не знаете — отметьте «Не знаю», но тогда результат будет менее надёжным.");
+                    AddLabel(L.T("Заряд, %:"), 0, 8);
                     pctBox.SetBounds(80, 4, 80, 26);
                     pctUnknown.SetBounds(180, 6, 150, 24);
                     body.Controls.Add(pctBox);
                     body.Controls.Add(pctUnknown);
                     break;
                 case 6:
-                    title.Text = "Результат";
+                    title.Text = L.T("Результат");
                     body.Controls.Add(candList);
-                    nextBtn.Text = "Сохранить профиль";
+                    nextBtn.Text = L.T("Сохранить профиль");
                     nextBtn.Enabled = cands.Count > 0;
-                    extraBtn.Text = "Открыть журнал записи"; extraBtn.Visible = logPath.Length > 0;
+                    extraBtn.Text = L.T("Открыть журнал записи"); extraBtn.Visible = logPath.Length > 0;
                     break;
                 case 7:
-                    title.Text = "Готово";
-                    info.Text = "Профиль «" + nameBox.Text.Trim() + "» сохранён. После перезапуска BatLook начнёт показывать заряд этого устройства — " +
-                                "значение появится, когда донгл пришлёт следующее сообщение.\n\n" +
-                                "Чтобы устройство заработало у всех пользователей BatLook, отправьте профиль на GitHub.";
-                    nextBtn.Text = "Перезапустить BatLook";
-                    extraBtn.Text = "Поделиться на GitHub"; extraBtn.Visible = true;
+                    title.Text = L.T("Готово");
+                    info.Text = L.T("Профиль «") + nameBox.Text.Trim() + L.T("» сохранён. После перезапуска BatLook начнёт показывать заряд этого устройства — ") +
+                                L.T("значение появится, когда донгл пришлёт следующее сообщение.\n\n") +
+                                L.T("Чтобы устройство заработало у всех пользователей BatLook, отправьте профиль на GitHub.");
+                    nextBtn.Text = L.T("Перезапустить BatLook");
+                    extraBtn.Text = L.T("Поделиться на GitHub"); extraBtn.Visible = true;
                     backBtn.Enabled = false;
                     break;
             }
@@ -429,7 +429,7 @@ namespace BatLook
             {
                 case 0:
                     sel = devList.SelectedItem as DevGroup;
-                    if (sel == null) { MessageBox.Show(this, "Выберите устройство в списке.", "BatLook"); return; }
+                    if (sel == null) { MessageBox.Show(this, L.T("Выберите устройство в списке."), "BatLook"); return; }
                     if (nameBox.Text.Trim().Length == 0) nameBox.Text = sel.Title;
                     if (rec != null) rec.Stop();
                     rec = new Recorder(sel.Cols);
@@ -437,7 +437,7 @@ namespace BatLook
                     if (rec.Opened == 0)
                     {
                         rec.Stop(); rec = null;
-                        MessageBox.Show(this, "Windows не даёт читать ни один канал этого устройства. Так бывает с обычными мышами и клавиатурами. Выберите другое устройство — обычно это донгл.", "BatLook");
+                        MessageBox.Show(this, L.T("Windows не даёт читать ни один канал этого устройства. Так бывает с обычными мышами и клавиатурами. Выберите другое устройство — обычно это донгл."), "BatLook");
                         return;
                     }
                     step = 1;
@@ -490,12 +490,12 @@ namespace BatLook
             if (rec != null && step >= 1 && step <= 5)
             {
                 var last = rec.LastData;
-                status.Text = "Записано сообщений: " + rec.Count + (last != null ? "    последнее: " + Hex(last, 16) : "");
+                status.Text = L.T("Записано сообщений: ") + rec.Count + (last != null ? L.T("    последнее: ") + Hex(last, 16) : "");
             }
             if (step == 1 && countdown > 0)
             {
                 countdown--;
-                nextBtn.Text = countdown > 0 ? "Далее (" + (countdown / 4 + 1) + ")" : "Далее";
+                nextBtn.Text = countdown > 0 ? L.T("Далее (") + (countdown / 4 + 1) + ")" : L.T("Далее");
                 if (countdown == 0) nextBtn.Enabled = true;
             }
         }
@@ -526,20 +526,20 @@ namespace BatLook
             if (cands.Count > 0) candList.SelectedIndex = 0;
 
             if (rec.Count == 0)
-                info.Text = "За время записи устройство не прислало ни одного сообщения. Скорее всего, оно сообщает заряд только по запросу фирменной программы — " +
-                            "такие устройства BatLook пока не поддерживает.\n\nЖурнал записи сохранён, его можно приложить к заявке на GitHub.";
+                info.Text = L.T("За время записи устройство не прислало ни одного сообщения. Скорее всего, оно сообщает заряд только по запросу фирменной программы — ") +
+                            L.T("такие устройства BatLook пока не поддерживает.\n\nЖурнал записи сохранён, его можно приложить к заявке на GitHub.");
             else if (cands.Count == 0)
-                info.Text = "Сообщения есть (" + rec.Count + "), но значения, похожего на заряд" + (userPct >= 0 ? " " + userPct + "%" : "") +
-                            ", в них не нашлось. Проверьте процент или пройдите запись ещё раз — особенно шаги с зарядкой и выключением.";
+                info.Text = L.T("Сообщения есть (") + rec.Count + L.T("), но значения, похожего на заряд") + (userPct >= 0 ? " " + userPct + "%" : "") +
+                            L.T(", в них не нашлось. Проверьте процент или пройдите запись ещё раз — особенно шаги с зарядкой и выключением.");
             else if (cands[0].MatchesUser)
-                info.Text = "Похоже, нашли! Выберите вариант, в котором процент совпадает с настоящим — обычно это первый. " +
-                            "Если в варианте указана зарядка — BatLook будет показывать и её. При первой полной зарядке BatLook сам уточнит шкалу.";
+                info.Text = L.T("Похоже, нашли! Выберите вариант, в котором процент совпадает с настоящим — обычно это первый. ") +
+                            L.T("Если в варианте указана зарядка — BatLook будет показывать и её. При первой полной зарядке BatLook сам уточнит шкалу.");
             else if (userPct < 0)
-                info.Text = "Ниже — значения, похожие на заряд. Выберите правдоподобный вариант: при первой полной зарядке BatLook сам откалибрует шкалу " +
-                            "(или нажмите «Сейчас заряжено на 100%» в «Устройствах»).";
+                info.Text = L.T("Ниже — значения, похожие на заряд. Выберите правдоподобный вариант: при первой полной зарядке BatLook сам откалибрует шкалу ") +
+                            L.T("(или нажмите «Сейчас заряжено на 100%» в «Устройствах»).");
             else
-                info.Text = "Точного совпадения с указанным процентом нет — возможно, процент был указан неточно. Ниже — значения, похожие на заряд. " +
-                            "Выберите правдоподобный вариант: при первой полной зарядке BatLook сам откалибрует шкалу (или нажмите «Сейчас заряжено на 100%» в «Устройствах»).";
+                info.Text = L.T("Точного совпадения с указанным процентом нет — возможно, процент был указан неточно. Ниже — значения, похожие на заряд. ") +
+                            L.T("Выберите правдоподобный вариант: при первой полной зарядке BatLook сам откалибрует шкалу (или нажмите «Сейчас заряжено на 100%» в «Устройствах»).");
         }
 
         string WriteLog()
@@ -550,19 +550,19 @@ namespace BatLook
                 Directory.CreateDirectory(dir);
                 string path = Path.Combine(dir, Slug(nameBox.Text) + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt");
                 var sb = new StringBuilder();
-                sb.AppendLine("BatLook " + Updater.Current + " — журнал мастера, " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
-                sb.AppendLine("Устройство: " + nameBox.Text + "   " + sel.Vid.ToString("X4") + ":" + sel.Pid.ToString("X4"));
-                sb.AppendLine("Заряд со слов пользователя: " + (userPct >= 0 ? userPct + "%" : "неизвестно"));
-                sb.AppendLine("Фазы: 1 тишина, 2 на зарядке, 3 без зарядки, 4 выкл/вкл, 5 ввод процента");
+                sb.AppendLine("BatLook " + Updater.Current + L.T(" — журнал мастера, ") + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                sb.AppendLine(L.T("Устройство: ") + nameBox.Text + "   " + sel.Vid.ToString("X4") + ":" + sel.Pid.ToString("X4"));
+                sb.AppendLine(L.T("Заряд со слов пользователя: ") + (userPct >= 0 ? userPct + "%" : L.T("неизвестно")));
+                sb.AppendLine(L.T("Фазы: 1 тишина, 2 на зарядке, 3 без зарядки, 4 выкл/вкл, 5 ввод процента"));
                 sb.AppendLine();
                 for (int i = 0; i < rec.Srcs.Count; i++)
                 {
                     var s = rec.Srcs[i];
-                    sb.AppendLine("канал " + i + ": page " + s.UsagePage.ToString("X4") + " usage " + s.Usage.ToString("X4") + " in " + s.InLen + "  " + s.Iface);
+                    sb.AppendLine(L.T("канал ") + i + ": page " + s.UsagePage.ToString("X4") + " usage " + s.Usage.ToString("X4") + " in " + s.InLen + "  " + s.Iface);
                 }
                 sb.AppendLine();
                 foreach (var r in rec.Snapshot())
-                    sb.AppendLine(r.T.ToString("HH:mm:ss.fff") + "  фаза " + r.Phase + "  канал " + r.Src + "  " + Hex(r.D, 64));
+                    sb.AppendLine(r.T.ToString("HH:mm:ss.fff") + L.T("  фаза ") + r.Phase + L.T("  канал ") + r.Src + "  " + Hex(r.D, 64));
                 File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
                 return path;
             }
@@ -603,7 +603,7 @@ namespace BatLook
             try { Profiles.SaveUser(savedId, savedIni); }
             catch (Exception ex)
             {
-                MessageBox.Show(this, "Не удалось сохранить профиль: " + ex.Message, "BatLook");
+                MessageBox.Show(this, L.T("Не удалось сохранить профиль: ") + ex.Message, "BatLook");
                 return false;
             }
             Dbg.Log("wizard saved profile:\r\n" + savedIni);
@@ -613,21 +613,21 @@ namespace BatLook
         void Share()
         {
             var sb = new StringBuilder();
-            sb.Append("**Устройство:** ").Append(nameBox.Text.Trim()).Append("\n");
+            sb.Append(L.T("**Устройство:** ")).Append(nameBox.Text.Trim()).Append("\n");
             sb.Append("**USB:** ").Append(sel.Vid.ToString("X4")).Append(":").Append(sel.Pid.ToString("X4")).Append("\n");
-            sb.Append("**Заряд при записи:** ").Append(userPct >= 0 ? userPct + "%" : "неизвестно").Append("\n\n");
+            sb.Append(L.T("**Заряд при записи:** ")).Append(userPct >= 0 ? userPct + "%" : L.T("неизвестно")).Append("\n\n");
             sb.Append("```ini\n").Append(savedIni.Replace("\r", "")).Append("```\n\n");
-            sb.Append("Примеры сообщений (фаза: 1 тишина, 2 зарядка, 3 без зарядки, 4 выкл/вкл):\n```\n");
+            sb.Append(L.T("Примеры сообщений (фаза: 1 тишина, 2 зарядка, 3 без зарядки, 4 выкл/вкл):\n```\n"));
             int n = 0;
             foreach (var r in rec.Snapshot())
             {
                 if (chosen == null || r.Src != chosen.SrcIndex || r.D.Length != chosen.Len) continue;
-                sb.Append("фаза ").Append(r.Phase).Append(":  ").Append(Hex(r.D, 32)).Append("\n");
+                sb.Append(L.T("фаза ")).Append(r.Phase).Append(":  ").Append(Hex(r.D, 32)).Append("\n");
                 if (++n >= 20) break;
             }
-            sb.Append("```\n\n_Создано мастером BatLook ").Append(Updater.Current).Append("_\n");
+            sb.Append(L.T("```\n\n_Создано мастером BatLook ")).Append(Updater.Current).Append("_\n");
             string url = "https://github.com/vladmonster2002-eng/batlook/issues/new?title=" +
-                         Uri.EscapeDataString("Профиль устройства: " + nameBox.Text.Trim()) + "&body=" + Uri.EscapeDataString(sb.ToString());
+                         Uri.EscapeDataString(L.T("Профиль устройства: ") + nameBox.Text.Trim()) + "&body=" + Uri.EscapeDataString(sb.ToString());
             try { Process.Start(url); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "BatLook"); }
         }
     }

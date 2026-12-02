@@ -52,6 +52,26 @@ namespace BatLook
         static bool started = false;
 
         static void Fire() { var c = Changed; if (c != null) c(); }
+        public static void Notify() { Fire(); }
+
+        public static DeviceState Find(string id)
+        {
+            lock (All) return All.Find(x => x.P.Id == id);
+        }
+
+        // devices found at runtime by built-in drivers (Logitech, Razer)
+        public static DeviceState Dynamic(string id, Func<Profile> make)
+        {
+            lock (All)
+            {
+                var d = All.Find(x => x.P.Id == id);
+                if (d != null) return d;
+                d = new DeviceState { P = make() };
+                ApplyOverrides(d);
+                All.Add(d);
+                return d;
+            }
+        }
 
         public static List<DeviceState> Visible
         {
@@ -137,6 +157,7 @@ namespace BatLook
                 var t = new Thread(() => Supervise(dev)); t.IsBackground = true; t.Start();
             }
             var bt = new Thread(BluetoothLoop); bt.IsBackground = true; bt.Start();
+            Vendors.Start();
         }
 
         static void BluetoothLoop()

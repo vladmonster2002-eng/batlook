@@ -1,4 +1,4 @@
-﻿// BatLook — the main window
+// BatLook — the main window
 
 using System;
 using System.Collections.Generic;
@@ -81,14 +81,14 @@ namespace BatLook
             ClientSize = new Size(Theme.Px(1080), Theme.Px(700));
             MinimumSize = new Size(Theme.Px(860), Theme.Px(560));
             DoubleBuffered = true;
-            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            if (Theme.AppIcon != null) Icon = Theme.AppIcon;
 
-            nav.Add(new NavItem { Id = "devices", Title = "Устройства", Glyph = "" });
-            nav.Add(new NavItem { Id = "history", Title = "История заряда", Glyph = "" });
-            nav.Add(new NavItem { Id = "notify", Title = "Уведомления", Glyph = "" });
-            nav.Add(new NavItem { Id = "settings", Title = "Настройки", Glyph = "" });
-            nav.Add(new NavItem { Id = "dev", Title = "Разработчикам", Glyph = "" });
-            nav.Add(new NavItem { Id = "about", Title = "О программе", Glyph = "" });
+            nav.Add(new NavItem { Id = "devices", Title = L.T("Устройства"), Glyph = "" });
+            nav.Add(new NavItem { Id = "history", Title = L.T("История заряда"), Glyph = "" });
+            nav.Add(new NavItem { Id = "notify", Title = L.T("Уведомления"), Glyph = "" });
+            nav.Add(new NavItem { Id = "settings", Title = L.T("Настройки"), Glyph = "" });
+            nav.Add(new NavItem { Id = "dev", Title = L.T("Разработчикам"), Glyph = "" });
+            nav.Add(new NavItem { Id = "about", Title = L.T("О программе"), Glyph = "" });
 
             typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(side, true, null);
             side.Dock = DockStyle.Left;
@@ -174,7 +174,7 @@ namespace BatLook
             var sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             using (var b = new SolidBrush(Theme.Bg)) g.DrawString("", Theme.Icons(14f), b, logo, sfC);
             using (var b = new SolidBrush(Theme.Text)) g.DrawString("BatLook", Theme.F(15f, true), b, logo.Right + 10 * s, logo.Y - 2 * s);
-            using (var b = new SolidBrush(Theme.Dim)) g.DrawString("версия " + Updater.Current, Theme.F(8f, false), b, logo.Right + 12 * s, logo.Y + 22 * s);
+            using (var b = new SolidBrush(Theme.Dim)) g.DrawString(L.T("версия ") + Updater.Current, Theme.F(8f, false), b, logo.Right + 12 * s, logo.Y + 22 * s);
 
             float y = 96 * s;
             for (int i = 0; i < nav.Count; i++)
@@ -218,7 +218,7 @@ namespace BatLook
                     Theme.Glow(g, p, Theme.Accent2, 0.8f);
                     using (var b = new LinearGradientBrush(r, Theme.Accent, Theme.Accent2, 0f)) g.FillPath(b, p);
                 }
-                using (var b = new SolidBrush(Theme.Bg)) g.DrawString("Обновить до " + Updater.Available, Theme.F(9.5f, true), b, r, sfC);
+                using (var b = new SolidBrush(Theme.Bg)) g.DrawString(L.T("Обновить до ") + Updater.Available, Theme.F(9.5f, true), b, r, sfC);
             }
             using (var b = new SolidBrush(Theme.Dim))
                 g.DrawString("github.com/vladmonster2002-eng/batlook", Theme.F(7.5f, false), b, 18 * s, side.Height - 34 * s);
@@ -296,8 +296,8 @@ namespace BatLook
             int connected = 0;
             var list = Devices.Ordered(false);
             foreach (var d in list) if (d.Connected) connected++;
-            st.Controls.Add(Header("Устройства", list.Count == 0 ? "Пока ничего не найдено — подключите донгл или найдите устройство мастером"
-                                                                  : "Подключено " + connected + " из " + list.Count + "   ·   щёлкните «⋯» или правой кнопкой по плитке, чтобы настроить"));
+            st.Controls.Add(Header(L.T("Устройства"), list.Count == 0 ? L.T("Пока ничего не найдено — подключите донгл или найдите устройство мастером")
+                                                                  : L.T("Подключено ") + connected + L.T(" из ") + list.Count + L.T("   ·   щёлкните «⋯» или правой кнопкой по плитке, чтобы настроить")));
             st.Controls.Add(tiles);
             tileKey = "";
             RebuildTiles();
@@ -346,13 +346,13 @@ namespace BatLook
         {
             var d = t.D;
             tileMenu.Items.Clear();
-            var rename = new ToolStripMenuItem("Переименовать…");
+            var rename = new ToolStripMenuItem(L.T("Переименовать…"));
             rename.Click += (s, e) =>
             {
-                string n = DarkPrompt.Ask(this, "Название устройства", d.P.Name);
+                string n = DarkPrompt.Ask(this, L.T("Название устройства"), d.P.Name);
                 if (n != null && n.Trim().Length > 0) { Devices.SetName(d, n.Trim()); t.Invalidate(); AppActions.Run(AppActions.RedrawWidget); }
             };
-            var icon = new ToolStripMenuItem("Иконка");
+            var icon = new ToolStripMenuItem(L.T("Иконка"));
             foreach (var ty in new[] { "mouse", "headset", "keyboard", "gamepad", "other" })
             {
                 var tt = ty;
@@ -360,32 +360,32 @@ namespace BatLook
                 it.Click += (s, e) => { Devices.SetType(d, tt); t.Invalidate(); AppActions.Run(AppActions.RedrawWidget); };
                 icon.DropDownItems.Add(it);
             }
-            var show = new ToolStripMenuItem("Показывать на панели задач") { Checked = !d.Hidden };
+            var show = new ToolStripMenuItem(L.T("Показывать на панели задач")) { Checked = !d.Hidden };
             show.Click += (s, e) => { Devices.SetHidden(d, !d.Hidden); t.Invalidate(); AppActions.Run(AppActions.RedrawWidget); };
-            var hist = new ToolStripMenuItem("История заряда");
+            var hist = new ToolStripMenuItem(L.T("История заряда"));
             hist.Click += (s, e) => { histDevice = d.P.Id; Go("history"); };
-            var left = new ToolStripMenuItem("Левее на плитках");
+            var left = new ToolStripMenuItem(L.T("Левее на плитках"));
             left.Click += (s, e) => { Devices.MoveInOrder(d, -1); tileKey = ""; RebuildTiles(); };
-            var right = new ToolStripMenuItem("Правее на плитках");
+            var right = new ToolStripMenuItem(L.T("Правее на плитках"));
             right.Click += (s, e) => { Devices.MoveInOrder(d, 1); tileKey = ""; RebuildTiles(); };
-            var cal = new ToolStripMenuItem("Сейчас заряжено на 100% (калибровка)") { Enabled = d.P.Protocol != "bluetooth" && d.Connected && d.Raw > 0 };
+            var cal = new ToolStripMenuItem(L.T("Сейчас заряжено на 100% (калибровка)")) { Enabled = d.P.Protocol != "bluetooth" && d.P.Protocol != "logitech" && d.P.Protocol != "razer" && d.Connected && d.Raw > 0 };
             cal.Click += (s, e) =>
             {
-                if (MessageBox.Show(this, "Устройство «" + d.P.Name + "» сейчас заряжено полностью?\n\nBatLook запомнит текущее значение (" + d.Raw + ") как 100%.",
-                                    "BatLook — калибровка", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                if (MessageBox.Show(this, L.T("Устройство «") + d.P.Name + L.T("» сейчас заряжено полностью?\n\nBatLook запомнит текущее значение (") + d.Raw + L.T(") как 100%."),
+                                    L.T("BatLook — калибровка"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 { Calibration.Set(d, d.Raw, false); t.Invalidate(); }
             };
-            var calReset = new ToolStripMenuItem("Сбросить калибровку") { Enabled = d.P.CalibratedMax > 0 };
+            var calReset = new ToolStripMenuItem(L.T("Сбросить калибровку")) { Enabled = d.P.CalibratedMax > 0 };
             calReset.Click += (s, e) => { Calibration.Reset(d); t.Invalidate(); };
             tileMenu.Items.AddRange(new ToolStripItem[] { rename, icon, show, new ToolStripSeparator(), hist, left, right, new ToolStripSeparator(), cal, calReset });
             if (d.P.Source == "profiles.ini")
             {
-                var del = new ToolStripMenuItem("Удалить профиль…");
+                var del = new ToolStripMenuItem(L.T("Удалить профиль…"));
                 del.Click += (s, e) =>
                 {
-                    if (MessageBox.Show(this, "Удалить профиль «" + d.P.Name + "»?\n\nBatLook перезапустится.", "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    if (MessageBox.Show(this, L.T("Удалить профиль «") + d.P.Name + L.T("»?\n\nBatLook перезапустится."), "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                     try { Profiles.DeleteUser(d.P.Id); History.Forget(d.P.Id); }
-                    catch (Exception ex) { MessageBox.Show(this, "Не удалось удалить: " + ex.Message, "BatLook"); return; }
+                    catch (Exception ex) { MessageBox.Show(this, L.T("Не удалось удалить: ") + ex.Message, "BatLook"); return; }
                     Process.Start(Application.ExecutablePath, "--updated");
                     Application.Exit();
                 };
@@ -400,7 +400,7 @@ namespace BatLook
         void BuildHistory()
         {
             var st = Stack();
-            st.Controls.Add(Header("История заряда", "Записывается каждые 5 минут, пока устройство подключено. Зелёным — зарядка."));
+            st.Controls.Add(Header(L.T("История заряда"), L.T("Записывается каждые 5 минут, пока устройство подключено. Зелёным — зарядка.")));
 
             var devs = new List<DeviceState>();
             var names = new Dictionary<string, string>();
@@ -408,7 +408,7 @@ namespace BatLook
             foreach (var d in Devices.Ordered(true)) if (data.ContainsKey(d.P.Id)) devs.Add(d);
             if (devs.Count == 0)
             {
-                st.Controls.Add(new SettingRow("Пока нет данных", "Загляните сюда через полчаса — BatLook начнёт рисовать график, как только накопит несколько точек.", null, Inner));
+                st.Controls.Add(new SettingRow(L.T("Пока нет данных"), L.T("Загляните сюда через полчаса — BatLook начнёт рисовать график, как только накопит несколько точек."), null, Inner));
                 return;
             }
             if (histDevice == null || !devs.Exists(x => x.P.Id == histDevice)) histDevice = devs[0].P.Id;
@@ -422,7 +422,7 @@ namespace BatLook
             }
             st.Controls.Add(devRow);
             var rangeRow = new FlowLayoutPanel { AutoSize = true, BackColor = Theme.Bg, Margin = new Padding(0, 0, 0, Theme.Px(10)) };
-            string[] rn = { "24 часа", "7 дней", "30 дней", "Всё время" };
+            string[] rn = { L.T("24 часа"), L.T("7 дней"), L.T("30 дней"), L.T("Всё время") };
             for (int i = 0; i < rn.Length; i++)
             {
                 var pill = new NeonPill(rn[i]) { Selected = i == histRange, Tag2 = i };
@@ -434,9 +434,9 @@ namespace BatLook
             chart = new HistoryChart { Size = new Size(Inner, Theme.Px(320)), Margin = new Padding(0, 0, 0, Theme.Px(14)) };
             st.Controls.Add(chart);
             var stats = new FlowLayoutPanel { AutoSize = true, BackColor = Theme.Bg };
-            statNow = new StatCard { Title = "Сейчас" };
-            statRate = new StatCard { Title = "Средний расход", Accent = Theme.Accent2 };
-            statLeft = new StatCard { Title = "Хватит примерно на", Accent = Theme.Accent3 };
+            statNow = new StatCard { Title = L.T("Сейчас") };
+            statRate = new StatCard { Title = L.T("Средний расход"), Accent = Theme.Accent2 };
+            statLeft = new StatCard { Title = L.T("Хватит примерно на"), Accent = Theme.Accent3 };
             stats.Controls.AddRange(new Control[] { statNow, statRate, statLeft });
             st.Controls.Add(stats);
             LoadHistory();
@@ -473,20 +473,20 @@ namespace BatLook
             {
                 var cur = pts[pts.Count - 1];
                 statNow.Value = cur.Pct + "%";
-                statNow.Note = cur.Charging ? "заряжается" : "записано " + cur.T.ToString("HH:mm");
+                statNow.Note = cur.Charging ? L.T("заряжается") : L.T("записано ") + cur.T.ToString("HH:mm");
             }
             else { statNow.Value = "—"; statNow.Note = ""; }
             if (hours >= 1 && drop > 0)
             {
                 double rate = drop / hours;
-                statRate.Value = rate.ToString("0.0") + "% / ч";
-                statRate.Note = "без учёта зарядки";
+                statRate.Value = rate.ToString("0.0") + L.T("% / ч");
+                statRate.Note = L.T("без учёта зарядки");
                 statLeft.Value = pts.Count > 0 && !pts[pts.Count - 1].Charging ? History.FormatHours(pts[pts.Count - 1].Pct / rate) : "—";
-                statLeft.Note = "при таком расходе";
+                statLeft.Note = L.T("при таком расходе");
             }
             else
             {
-                statRate.Value = "—"; statRate.Note = "нужен час данных без зарядки";
+                statRate.Value = "—"; statRate.Note = L.T("нужен час данных без зарядки");
                 statLeft.Value = "—"; statLeft.Note = "";
             }
             statNow.Invalidate(); statRate.Invalidate(); statLeft.Invalidate();
@@ -514,17 +514,17 @@ namespace BatLook
         void BuildNotify()
         {
             var st = Stack();
-            st.Controls.Add(Header("Уведомления", "Всплывают справа над панелью задач. Во время игр и видео на весь экран — ждут, пока вы выйдете."));
+            st.Controls.Add(Header(L.T("Уведомления"), L.T("Всплывают справа над панелью задач. Во время игр и видео на весь экран — ждут, пока вы выйдете.")));
             int w = Inner;
-            st.Controls.Add(SectionTitle("Когда показывать"));
-            st.Controls.Add(new SettingRow("Мало заряда", "Один раз, когда заряд опустится до порога", BoolToggle("notify_low", true, null), w));
-            st.Controls.Add(new SettingRow("Порог «мало заряда»", "", LevelBox("notify_low_level", 20, new[] { 10, 15, 20, 25, 30, 40 }), w));
-            st.Controls.Add(new SettingRow("Критически мало", "Напоминание поставить на зарядку", BoolToggle("notify_critical", true, null), w));
-            st.Controls.Add(new SettingRow("Порог «критически мало»", "", LevelBox("notify_critical_level", 10, new[] { 3, 5, 7, 10, 15 }), w));
-            st.Controls.Add(new SettingRow("Заряжено полностью", "Когда устройство на зарядке дошло до 100%", BoolToggle("notify_full", true, null), w));
-            st.Controls.Add(new SettingRow("Подключение и отключение", "Когда устройство появилось или пропало", BoolToggle("notify_connect", false, null), w));
-            st.Controls.Add(SectionTitle("Проверка"));
-            var sample = new NeonButton("Показать пример", NeonButton.Kind.Primary) { Glyph = "" };
+            st.Controls.Add(SectionTitle(L.T("Когда показывать")));
+            st.Controls.Add(new SettingRow(L.T("Мало заряда"), L.T("Один раз, когда заряд опустится до порога"), BoolToggle("notify_low", true, null), w));
+            st.Controls.Add(new SettingRow(L.T("Порог «мало заряда»"), "", LevelBox("notify_low_level", 20, new[] { 10, 15, 20, 25, 30, 40 }), w));
+            st.Controls.Add(new SettingRow(L.T("Критически мало"), L.T("Напоминание поставить на зарядку"), BoolToggle("notify_critical", true, null), w));
+            st.Controls.Add(new SettingRow(L.T("Порог «критически мало»"), "", LevelBox("notify_critical_level", 10, new[] { 3, 5, 7, 10, 15 }), w));
+            st.Controls.Add(new SettingRow(L.T("Заряжено полностью"), L.T("Когда устройство на зарядке дошло до 100%"), BoolToggle("notify_full", true, null), w));
+            st.Controls.Add(new SettingRow(L.T("Подключение и отключение"), L.T("Когда устройство появилось или пропало"), BoolToggle("notify_connect", false, null), w));
+            st.Controls.Add(SectionTitle(L.T("Проверка")));
+            var sample = new NeonButton(L.T("Показать пример"), NeonButton.Kind.Primary) { Glyph = "" };
             sample.Click += (s, e) => AppActions.Run(AppActions.NotifySample);
             st.Controls.Add(sample);
         }
@@ -533,29 +533,51 @@ namespace BatLook
         void BuildSettings()
         {
             var st = Stack();
-            st.Controls.Add(Header("Настройки", ""));
+            st.Controls.Add(Header(L.T("Настройки"), ""));
             int w = Inner;
-            st.Controls.Add(SectionTitle("Общие"));
+            st.Controls.Add(SectionTitle(L.T("Общие")));
+            var langBox = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0) };
+            string curLang = Settings.Get("lang", "auto");
+            string[][] langs = { new[] { "auto", L.T("Авто (как в Windows)") }, new[] { "ru", "Русский" }, new[] { "uk", "Українська" }, new[] { "en", "English" } };
+            foreach (var lg in langs)
+            {
+                var pill = new NeonPill(lg[1]) { Selected = lg[0] == curLang, Tag2 = lg[0], Margin = new Padding(0, 0, Theme.Px(6), 0) };
+                pill.Click += (s, e) =>
+                {
+                    string v = (string)((NeonPill)s).Tag2;
+                    if (v == Settings.Get("lang", "auto")) return;
+                    Settings.Set("lang", v);
+                    foreach (Control c in langBox.Controls) { var np = c as NeonPill; if (np != null) { np.Selected = (string)np.Tag2 == v; np.Invalidate(); } }
+                    if (L.Resolve(v) == L.Code) return;
+                    if (MessageBox.Show(this, L.T("Язык изменится после перезапуска BatLook. Перезапустить сейчас?"), "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    Process.Start(Application.ExecutablePath, "--updated");
+                    Application.Exit();
+                };
+                langBox.Controls.Add(pill);
+            }
+            langBox.AutoSize = false;
+            langBox.Size = langBox.PreferredSize;
+            st.Controls.Add(new SettingRow(L.T("Язык интерфейса"), "", langBox, w));
             var auto = new NeonToggle(Settings.Autostart);
             auto.Changed += (s, e) => { try { Settings.Autostart = ((NeonToggle)s).On; } catch { } ((NeonToggle)s).On = Settings.Autostart; };
-            st.Controls.Add(new SettingRow("Запускать вместе с Windows", "BatLook появится на панели задач сразу после входа в систему", auto, w));
-            st.Controls.Add(new SettingRow("Показывать отключённые устройства", "Выключите, чтобы значки выключенных устройств пропадали с панели задач",
+            st.Controls.Add(new SettingRow(L.T("Запускать вместе с Windows"), L.T("BatLook появится на панели задач сразу после входа в систему"), auto, w));
+            st.Controls.Add(new SettingRow(L.T("Показывать отключённые устройства"), L.T("Выключите, чтобы значки выключенных устройств пропадали с панели задач"),
                                            BoolToggle("show_disconnected", true, () => AppActions.Run(AppActions.RedrawWidget)), w));
-            var reset = new NeonButton("Вернуть", NeonButton.Kind.Normal) { Width = Theme.Px(120) };
+            var reset = new NeonButton(L.T("Вернуть"), NeonButton.Kind.Normal) { Width = Theme.Px(120) };
             reset.Click += (s, e) => AppActions.Run(AppActions.ResetPosition);
-            st.Controls.Add(new SettingRow("Положение на панели задач", "Плашку можно перетащить мышкой; эта кнопка вернёт её к стрелке трея", reset, w));
+            st.Controls.Add(new SettingRow(L.T("Положение на панели задач"), L.T("Плашку можно перетащить мышкой; эта кнопка вернёт её к стрелке трея"), reset, w));
 
-            st.Controls.Add(SectionTitle("Обновления"));
-            var check = new NeonButton(Updater.Available != null ? "Обновить до " + Updater.Available : "Проверить", Updater.Available != null ? NeonButton.Kind.Primary : NeonButton.Kind.Normal) { Width = Theme.Px(170) };
+            st.Controls.Add(SectionTitle(L.T("Обновления")));
+            var check = new NeonButton(Updater.Available != null ? L.T("Обновить до ") + Updater.Available : L.T("Проверить"), Updater.Available != null ? NeonButton.Kind.Primary : NeonButton.Kind.Normal) { Width = Theme.Px(170) };
             check.Click += (s, e) => AppActions.Run(Updater.Available != null ? AppActions.StartUpdate : AppActions.CheckUpdates);
-            st.Controls.Add(new SettingRow("Версия " + Updater.Current, "Обновления приходят из репозитория на GitHub и ставятся одной кнопкой", check, w));
+            st.Controls.Add(new SettingRow(L.T("Версия ") + Updater.Current, L.T("Обновления приходят из репозитория на GitHub и ставятся одной кнопкой"), check, w));
         }
 
         // ---- developer
         void BuildDev()
         {
             var st = Stack();
-            st.Controls.Add(Header("Разработчикам", "Инструменты, которыми разбирались протоколы устройств. Всё только читает данные — устройствам ничего не отправляется."));
+            st.Controls.Add(Header(L.T("Разработчикам"), L.T("Инструменты, которыми разбирались протоколы устройств. Всё только читает данные — устройствам ничего не отправляется.")));
             int w = Inner;
             Func<string, NeonButton.Kind, Action, NeonButton> btn = (t, k, a) =>
             {
@@ -563,14 +585,14 @@ namespace BatLook
                 b.Click += (s, e) => a();
                 return b;
             };
-            st.Controls.Add(new SettingRow("Просмотр сообщений устройств", "Живой поток HID-сообщений любого устройства, чтение feature-отчётов",
-                btn("Открыть", NeonButton.Kind.Primary, () => AppActions.Run(AppActions.OpenInspector)), w));
-            st.Controls.Add(new SettingRow("Мастер поиска устройства", "Запись сообщений донгла и поиск байта с зарядом",
-                btn("Запустить", NeonButton.Kind.Normal, () => AppActions.Run(AppActions.OpenWizard)), w));
-            st.Controls.Add(new SettingRow("Папка данных", "Настройки, свои профили, история, журналы мастера",
-                btn("Открыть", NeonButton.Kind.Normal, () => { try { Directory.CreateDirectory(Settings.DataDir); Process.Start("explorer.exe", "\"" + Settings.DataDir + "\""); } catch { } }), w));
-            st.Controls.Add(new SettingRow("Журнал работы", "batlook_debug.txt рядом с программой",
-                btn("Открыть", NeonButton.Kind.Normal, () =>
+            st.Controls.Add(new SettingRow(L.T("Просмотр сообщений устройств"), L.T("Живой поток HID-сообщений любого устройства, чтение feature-отчётов"),
+                btn(L.T("Открыть"), NeonButton.Kind.Primary, () => AppActions.Run(AppActions.OpenInspector)), w));
+            st.Controls.Add(new SettingRow(L.T("Мастер поиска устройства"), L.T("Запись сообщений донгла и поиск байта с зарядом"),
+                btn(L.T("Запустить"), NeonButton.Kind.Normal, () => AppActions.Run(AppActions.OpenWizard)), w));
+            st.Controls.Add(new SettingRow(L.T("Папка данных"), L.T("Настройки, свои профили, история, журналы мастера"),
+                btn(L.T("Открыть"), NeonButton.Kind.Normal, () => { try { Directory.CreateDirectory(Settings.DataDir); Process.Start("explorer.exe", "\"" + Settings.DataDir + "\""); } catch { } }), w));
+            st.Controls.Add(new SettingRow(L.T("Журнал работы"), L.T("batlook_debug.txt рядом с программой"),
+                btn(L.T("Открыть"), NeonButton.Kind.Normal, () =>
                 {
                     string f = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "batlook_debug.txt");
                     try { if (File.Exists(f)) Process.Start("notepad.exe", "\"" + f + "\""); } catch { }
@@ -581,16 +603,16 @@ namespace BatLook
         void BuildAbout()
         {
             var st = Stack();
-            st.Controls.Add(Header("О программе", "BatLook " + Updater.Current + " — заряд беспроводных устройств на панели задач"));
+            st.Controls.Add(Header(L.T("О программе"), "BatLook " + Updater.Current + L.T(" — заряд беспроводных устройств на панели задач")));
             int w = Inner;
-            var gh = new NeonButton("Открыть", NeonButton.Kind.Normal) { Width = Theme.Px(150), Glyph = "" };
+            var gh = new NeonButton(L.T("Открыть"), NeonButton.Kind.Normal) { Width = Theme.Px(150), Glyph = "" };
             gh.Click += (s, e) => { try { Process.Start("https://github.com/vladmonster2002-eng/batlook"); } catch { } };
-            st.Controls.Add(new SettingRow("Репозиторий на GitHub", "Исходный код, профили устройств, сообщить о проблеме", gh, w));
-            st.Controls.Add(new SettingRow("Спасибо", "Протоколы гарнитур — по открытым описаниям HeadsetControl и cloud3s-web-control (только факты о протоколах, без чужого кода).", null, w));
-            st.Controls.Add(SectionTitle("Удаление"));
-            var un = new NeonButton("Удалить BatLook", NeonButton.Kind.Danger) { Width = Theme.Px(170) };
+            st.Controls.Add(new SettingRow(L.T("Репозиторий на GitHub"), L.T("Исходный код, профили устройств, сообщить о проблеме"), gh, w));
+            st.Controls.Add(new SettingRow(L.T("Спасибо"), L.T("Протоколы устройств — по открытым описаниям HeadsetControl, cloud3s-web-control, Solaar и OpenRazer (только факты о протоколах, без чужого кода)."), null, w));
+            st.Controls.Add(SectionTitle(L.T("Удаление")));
+            var un = new NeonButton(L.T("Удалить BatLook"), NeonButton.Kind.Danger) { Width = Theme.Px(170) };
             un.Click += (s, e) => AppActions.Run(AppActions.Uninstall);
-            st.Controls.Add(new SettingRow("Удалить программу", "Уберёт автозапуск, настройки и папку программы", un, w));
+            st.Controls.Add(new SettingRow(L.T("Удалить программу"), L.T("Уберёт автозапуск, настройки и папку программы"), un, w));
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿// BatLook — the taskbar widget and its menu
+// BatLook — the taskbar widget and its menu
 
 using System;
 using System.Collections.Generic;
@@ -30,7 +30,7 @@ namespace BatLook
         readonly List<KeyValuePair<ToolStripMenuItem, string>> notifyItems = new List<KeyValuePair<ToolStripMenuItem, string>>();
         readonly System.Windows.Forms.Timer histTimer = new System.Windows.Forms.Timer();
         public static bool OfferWizard = false;
-        readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("Запускать вместе с Windows");
+        readonly ToolStripMenuItem autoItem = new ToolStripMenuItem(L.T("Запускать вместе с Windows"));
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         float scale = 1f;
         string lastKey = "";
@@ -45,7 +45,7 @@ namespace BatLook
         Native.WinEventProc fgProc;   // kept in a field so the GC doesn't collect the callback
         IntPtr fgHook = IntPtr.Zero;
         readonly ToolStripMenuItem updateItem = new ToolStripMenuItem();
-        readonly ToolStripMenuItem checkItem = new ToolStripMenuItem("Проверить обновления");
+        readonly ToolStripMenuItem checkItem = new ToolStripMenuItem(L.T("Проверить обновления"));
         readonly System.Windows.Forms.Timer updTimer = new System.Windows.Forms.Timer();
         bool updating = false;
 
@@ -67,22 +67,22 @@ namespace BatLook
 
             autoItem.Checked = Settings.Autostart;
             autoItem.Click += (s, e) => { Settings.Autostart = !Settings.Autostart; autoItem.Checked = Settings.Autostart; };
-            var resetItem = new ToolStripMenuItem("Вернуть на место по умолчанию");
+            var resetItem = new ToolStripMenuItem(L.T("Вернуть на место по умолчанию"));
             resetItem.Click += (s, e) => { offset = 0; Settings.SaveOffset(0); Redraw(true); };
-            var exitItem = new ToolStripMenuItem("Выход");
+            var exitItem = new ToolStripMenuItem(L.T("Выход"));
             exitItem.Click += (s, e) => Application.Exit();
-            var uninstallItem = new ToolStripMenuItem("Удалить BatLook…");
+            var uninstallItem = new ToolStripMenuItem(L.T("Удалить BatLook…"));
             uninstallItem.Click += (s, e) => Uninstall();
             updateItem.Font = new Font(menu.Font, FontStyle.Bold);
             updateItem.Visible = false;
             updateItem.Click += (s, e) => StartUpdate();
             checkItem.Click += (s, e) => Updater.CheckAsync(err => Ui(() =>
             {
-                if (err != null) MessageBox.Show("Не удалось проверить обновления:\n" + err, "BatLook");
-                else if (Updater.Available == null) MessageBox.Show("У вас последняя версия (" + Updater.Current + ").", "BatLook");
+                if (err != null) MessageBox.Show(L.T("Не удалось проверить обновления:\n") + err, "BatLook");
+                else if (Updater.Available == null) MessageBox.Show(L.T("У вас последняя версия (") + Updater.Current + ").", "BatLook");
                 else ShowMenu();
             }));
-            var notifyMenu = new ToolStripMenuItem("Уведомления");
+            var notifyMenu = new ToolStripMenuItem(L.T("Уведомления"));
             Func<string, string, bool, ToolStripMenuItem> opt = (text, key, def) =>
             {
                 var it = new ToolStripMenuItem(text) { Checked = Settings.GetBool(key, def), CheckOnClick = true };
@@ -90,35 +90,35 @@ namespace BatLook
                 notifyItems.Add(new KeyValuePair<ToolStripMenuItem, string>(it, key + (def ? "|1" : "|0")));
                 return it;
             };
-            var testItem = new ToolStripMenuItem("Показать пример");
-            testItem.Click += (s, e) => notifier.Show("Attack Shark X11", "Мало заряда: осталось " + Notifier.LowLevel + "%", Color.FromArgb(240, 160, 40));
+            var testItem = new ToolStripMenuItem(L.T("Показать пример"));
+            testItem.Click += (s, e) => notifier.Show("Attack Shark X11", L.T("Мало заряда: осталось ") + Notifier.LowLevel + "%", Theme.Amber, "mouse", Notifier.LowLevel);
             notifyMenu.DropDownItems.AddRange(new ToolStripItem[] {
-                opt("Мало заряда (" + Notifier.LowLevel + "%)", "notify_low", true),
-                opt("Критически мало (" + Notifier.CritLevel + "%)", "notify_critical", true),
-                opt("Зарядка завершена", "notify_full", true),
-                opt("Подключение и отключение", "notify_connect", false),
+                opt(L.T("Мало заряда (") + Notifier.LowLevel + "%)", "notify_low", true),
+                opt(L.T("Критически мало (") + Notifier.CritLevel + "%)", "notify_critical", true),
+                opt(L.T("Зарядка завершена"), "notify_full", true),
+                opt(L.T("Подключение и отключение"), "notify_connect", false),
                 new ToolStripSeparator(), testItem });
             notifier.Suppressed = () => hiddenForFullscreen;
             notifier.Light = () => light;
 
-            var openItem = new ToolStripMenuItem("Открыть BatLook") { Font = new Font(Theme.F(10f, true), FontStyle.Bold) };
+            var openItem = new ToolStripMenuItem(L.T("Открыть BatLook")) { Font = new Font(Theme.F(10f, true), FontStyle.Bold) };
             openItem.Click += (s, e) => MainForm.Open("devices");
 
-            var historyItem = new ToolStripMenuItem("История заряда…");
+            var historyItem = new ToolStripMenuItem(L.T("История заряда…"));
             historyItem.Click += (s, e) => MainForm.Open("history");
             histTimer.Interval = 5 * 60 * 1000;
             histTimer.Tick += (s, e) => { Calibration.Tick(); History.Record(false); };
 
-            var devMenu = new ToolStripMenuItem("Для разработчиков");
-            var inspItem = new ToolStripMenuItem("Просмотр сообщений устройств…");
+            var devMenu = new ToolStripMenuItem(L.T("Для разработчиков"));
+            var inspItem = new ToolStripMenuItem(L.T("Просмотр сообщений устройств…"));
             inspItem.Click += (s, e) => OpenInspector();
-            var dataItem = new ToolStripMenuItem("Открыть папку данных");
+            var dataItem = new ToolStripMenuItem(L.T("Открыть папку данных"));
             dataItem.Click += (s, e) => { try { Directory.CreateDirectory(Settings.DataDir); Process.Start("explorer.exe", "\"" + Settings.DataDir + "\""); } catch { } };
             devMenu.DropDownItems.AddRange(new ToolStripItem[] { inspItem, dataItem });
 
-            var wizardItem = new ToolStripMenuItem("Найти новое устройство…");
+            var wizardItem = new ToolStripMenuItem(L.T("Найти новое устройство…"));
             wizardItem.Click += (s, e) => OpenWizard();
-            showOffItem = new ToolStripMenuItem("Показывать отключённые устройства")
+            showOffItem = new ToolStripMenuItem(L.T("Показывать отключённые устройства"))
             {
                 Checked = Settings.GetBool("show_disconnected", true),
                 CheckOnClick = true
@@ -136,11 +136,11 @@ namespace BatLook
             AppActions.Uninstall = Uninstall;
             AppActions.RedrawWidget = () => { lastKey = ""; Redraw(true); };
             AppActions.ResetPosition = () => { offset = 0; Settings.SaveOffset(0); lastKey = ""; Redraw(true); };
-            AppActions.NotifySample = () => notifier.Show("Attack Shark X11", "Мало заряда: осталось " + Notifier.LowLevel + "%", Color.FromArgb(240, 160, 40));
+            AppActions.NotifySample = () => notifier.Show("Attack Shark X11", L.T("Мало заряда: осталось ") + Notifier.LowLevel + "%", Theme.Amber, "mouse", Notifier.LowLevel);
             AppActions.CheckUpdates = () => Updater.CheckAsync(err => Ui(() =>
             {
-                if (err != null) MessageBox.Show("Не удалось проверить обновления:\n" + err, "BatLook");
-                else if (Updater.Available == null) MessageBox.Show("У вас последняя версия (" + Updater.Current + ").", "BatLook");
+                if (err != null) MessageBox.Show(L.T("Не удалось проверить обновления:\n") + err, "BatLook");
+                else if (Updater.Available == null) MessageBox.Show(L.T("У вас последняя версия (") + Updater.Current + ").", "BatLook");
                 MainForm.NotifyChanged();
             }));
             Updater.Changed += onUpdateChanged;
@@ -243,7 +243,7 @@ namespace BatLook
                 offer.Tick += (s2, e2) =>
                 {
                     offer.Stop(); offer.Dispose();
-                    if (MessageBox.Show("BatLook будет показывать заряд беспроводных устройств на панели задач.\n\nНайти и настроить ваши устройства сейчас?",
+                    if (MessageBox.Show(L.T("BatLook будет показывать заряд беспроводных устройств на панели задач.\n\nНайти и настроить ваши устройства сейчас?"),
                                         "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                         OpenWizard();
                 };
@@ -301,7 +301,7 @@ namespace BatLook
                 {
                     if (err == null) { Application.Exit(); return; }
                     updating = false;
-                    MessageBox.Show(err, "BatLook — обновление");
+                    MessageBox.Show(err, L.T("BatLook — обновление"));
                 });
             });
         }
@@ -339,7 +339,7 @@ namespace BatLook
             string bat = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "uninstall.bat");
             if (!File.Exists(bat))
             {
-                MessageBox.Show("Не найден uninstall.bat рядом с BatLook.exe", "BatLook");
+                MessageBox.Show(L.T("Не найден uninstall.bat рядом с BatLook.exe"), "BatLook");
                 return;
             }
             System.Diagnostics.Process.Start(bat);
@@ -351,18 +351,18 @@ namespace BatLook
             deviceItems.Clear();
 
             var list = Devices.Visible;
-            if (list.Count == 0) deviceItems.Add(new ToolStripMenuItem("Устройства не найдены") { Enabled = false });
+            if (list.Count == 0) deviceItems.Add(new ToolStripMenuItem(L.T("Устройства не найдены")) { Enabled = false });
             foreach (var d in list)
             {
                 string t = d.P.Name + ": ";
-                if (d.Percent < 0) t += "нет данных";
+                if (d.Percent < 0) t += L.T("нет данных");
                 else
                 {
                     t += d.Percent + "%";
-                    if (d.Charging) t += " (заряжается)";
-                    if (d.LastUpdate.Year > 2000) t += "  ·  обновлено " + d.LastUpdate.ToString("HH:mm");
+                    if (d.Charging) t += L.T(" (заряжается)");
+                    if (d.LastUpdate.Year > 2000) t += L.T("  ·  обновлено ") + d.LastUpdate.ToString("HH:mm");
                 }
-                if (!d.Connected) t += "  ·  не подключено";
+                if (!d.Connected) t += L.T("  ·  не подключено");
                 deviceItems.Add(new ToolStripMenuItem(t) { Enabled = false });
             }
             deviceItems.Add(new ToolStripSeparator());
@@ -380,8 +380,8 @@ namespace BatLook
             string av = Updater.Available;
             updateItem.Visible = av != null;
             updateItem.Enabled = !updating;
-            updateItem.Text = updating ? "Обновляется…" : "Обновить до версии " + av;
-            checkItem.Text = "Проверить обновления (сейчас " + Updater.Current + ")";
+            updateItem.Text = updating ? L.T("Обновляется…") : L.T("Обновить до версии ") + av;
+            checkItem.Text = L.T("Проверить обновления (сейчас ") + Updater.Current + ")";
         }
 
         void Tick()

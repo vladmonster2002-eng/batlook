@@ -1,157 +1,129 @@
 # BatLook
 
-Маленькое приложение для Windows 11: показывает заряд беспроводной мыши прямо на панели задач — слева от стрелки «^» в трее.
+**English** · [Русский](README.ru.md)
 
-Сейчас поддерживается **Attack Shark X11** (2.4 ГГц донгл `1D57:FA60`). В планах — модульная поддержка популярных брендов (Bluetooth, Logitech, Razer, SteelSeries и др.).
+A tiny Windows 11 app that shows the battery level of your wireless mice, headsets and keyboards right on the taskbar — next to the tray "^" arrow.
 
-## Окно приложения
+Supported: **Attack Shark X11** (tested), **HyperX Cloud III S Wireless** (tested), **Logitech** devices (HID++ 2.0: Unifying, Bolt, Lightspeed receivers and cable), wireless **Razer** mice and keyboards (model list in `src/Vendors.cs`), any **Bluetooth** device that reports its battery to Windows, and your own devices via the setup wizard.
 
-Щелчок по плашке → **«Открыть BatLook»**: тёмный интерфейс с тёплым оранжевым неоном.
+The interface is available in English, Ukrainian and Russian (Settings → "Interface language"; "Auto" follows the Windows language).
 
-- **Устройства** — плитки с зарядом, полосой и состоянием; «⋯» или правый клик — настройки устройства (имя, иконка, показ на панели задач, порядок, калибровка, удаление своего профиля), двойной клик — история.
-- **История заряда** — график по устройству и периоду, средний расход, сколько ещё хватит.
-- **Уведомления**, **Настройки**, **Разработчикам**, **О программе**.
+## The window
 
-Меню плашки и окна мастера / просмотра сообщений — в том же стиле.
+Click the taskbar indicator → **"Open BatLook"**: a dark interface with warm orange neon.
 
-## Возможности
+- **Devices** — tiles with level, bar and status; "⋯" or right-click for device settings (name, icon, show on taskbar, order, calibration, deleting your own profile); double-click opens the history.
+- **Battery history** — chart per device and period, average drain, estimated time left.
+- **Notifications**, **Settings**, **For developers**, **About**.
 
-- минималистичная иконка мыши, заполняется по уровню заряда, и процент рядом
-- ≤ 20% — красный цвет, на зарядке — зелёный со значком молнии
-- цвет подстраивается под светлую/тёмную тему Windows
-- мгновенно прячется в полноэкранных играх и видео (в т.ч. YouTube на весь экран)
-- после закрытия «Пуск» мышкой возвращает фокус в предыдущее окно, чтобы панель задач не перекрывала плашку
-- плашку можно перетащить мышкой влево/вправо — позиция запоминается
-- меню по щелчку: точный заряд и время обновления, автозапуск, сброс позиции, выход, удаление
-- ничего не отправляет мыши — только слушает донгл
+The indicator menu, the wizard and the message viewer use the same style.
 
-## Сборка и запуск
+## Features
 
-Ничего устанавливать не нужно — используется компилятор C#, который есть в Windows (.NET Framework 4).
+- minimal device icons filled to the battery level, with the percentage next to them
+- ≤ 20% turns red, charging is green with a bolt
+- adapts to the light/dark Windows taskbar
+- hides instantly in fullscreen games and videos
+- after closing Start with the mouse, gives focus back to the previous window so the taskbar doesn't cover the indicator
+- drag the indicator left/right with the mouse — the position is remembered
+- popup notifications: low, critically low, fully charged, connected/disconnected (held back during fullscreen apps)
+- battery history and drain statistics
+- calibration of devices whose raw scale isn't exactly 0–100%
 
-1. Скачайте репозиторий в любую папку (например `D:\BatLook`).
-2. Запустите `build.bat` — он соберёт `BatLook.exe` и сразу запустит его.
+## Build and run
 
-При первом запуске включается автозапуск вместе с Windows (выключается в меню).
+Nothing to install — BatLook is compiled by the C# compiler that ships with Windows (.NET Framework 4).
 
-## Обновления
+1. Download the repository to any folder (e.g. `D:\BatLook`).
+2. Run `build.bat` — it builds `BatLook.exe` and starts it.
 
-Приложение само проверяет новую версию на GitHub (при запуске и раз в 3 часа, или вручную: меню → «Проверить обновления»).
-Если версия новее — на иконке появляется синяя точка, а в меню пункт **«Обновить до версии X»**.
-По нажатию приложение скачивает исходник из ветки `main`, собирает его встроенным компилятором Windows, подменяет себя и перезапускается. Если сборка не удалась — остаётся работать старая версия и показывается ошибка.
+On first start BatLook enables autostart with Windows (can be turned off in Settings).
 
-## Удаление
+## Updates
 
-Меню → «Удалить BatLook…» или `uninstall.bat`. Удаляет запись автозапуска, настройки в `%APPDATA%\BatLook` и **всю папку приложения**.
+BatLook checks GitHub for a new version on start and every 3 hours (or manually in Settings / the indicator menu).
+When a newer version exists, the update button downloads the sources of the `main` branch, compiles them with the built-in Windows compiler, swaps the exe and restarts. If the build fails, the old version keeps running and shows the error.
 
-## Структура
+## Uninstall
 
-| Путь | Что это |
+Settings → "Uninstall BatLook" or `uninstall.bat`. Removes the autostart entry, the settings in `%APPDATA%\BatLook` and **the whole program folder**.
+
+## How devices are read
+
+### Device profiles
+
+For generic dongles the app doesn't know models — it knows protocol types and takes the model details from a profile.
+Profiles come from `devices.ini` (shipped with updates) and `%APPDATA%\BatLook\profiles.ini` (your own; the same `[id]` overrides). All fields are described at the top of `devices.ini`. Protocol types:
+
+- `push` — the dongle sends battery reports by itself (Attack Shark X11);
+- `request` — BatLook periodically sends **only a battery read query** and parses the answer. Profiles only contain safe read queries; commands that change settings are never stored there.
+
+Known profiles: Attack Shark X11 (tested), HyperX Cloud III S Wireless (tested; protocol from [cloud3s-web-control](https://github.com/Tomlacko/cloud3s-web-control)), HyperX Cloud II Wireless, HyperX Cloud Alpha 2 Wireless, SteelSeries Arctis Nova 7 / 7X / Gen 2 — the last ones are based on public protocol descriptions (HeadsetControl) and haven't been tested on real devices yet. If you own one, please tell us in Issues whether it works.
+
+### Logitech and Razer
+
+Built-in drivers — no profile needed, devices are found automatically.
+
+- **Logitech (HID++ 2.0)** — Unifying / Bolt / Lightspeed receivers (up to 6 devices per receiver) and devices on a cable. BatLook asks the device for the index of its battery feature (`0x1004` Unified Battery, `0x1000` Battery Status or `0x1001` Battery Voltage) and reads the level every 30 seconds, plus the name and type (`0x0005`). Answers meant for vendor software (G HUB, Options+) are filtered out by software id.
+- **Razer** — 90-byte feature report: class `07` command `80` = level (0–255), `84` = charging. Polled once a minute, and only for models known to have a battery (list based on OpenRazer's device descriptions) — other Razer devices (lighting, cases, controllers) are never touched.
+
+Both send **read commands only**. Protocol facts come from the public descriptions in Solaar and OpenRazer; no code from those projects is used. Not yet tested on real devices — if you have Logitech or Razer gear, please report in Issues. To turn them off: `vendor_drivers = 0` in `settings.ini`.
+
+### Bluetooth
+
+Picked up automatically: the level comes from the same source as Windows "Settings → Bluetooth" (device property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, connection `{83DA6326-97A6-4088-9453-A1923F573B29} 15`). Polled every 30 seconds; the icon is guessed from the name.
+
+### Cable and dongle at the same time
+
+BatLook listens to **all** matching channels of a device at once: the dongle and the device itself on its USB cable (often a separate USB device with its own PID). For `push` profiles with `usage_page`, `input_len` and a `match` signature (≥ 2 bytes), BatLook can recognise the device under a new PID of the same vendor: such a channel is only listened to, and once a report with the same signature arrives the PID is remembered (`dev.<id>.pids` in `settings.ini`). Nothing is sent.
+
+### Jumps when the charger is connected
+
+Many inexpensive devices (including the Attack Shark X11) compute the level from battery voltage: on the charger the voltage is higher, so the level jumps up (e.g. 76 → 93) and sags again after unplugging. While charging, BatLook shows the level rising no faster than `max_charge_rate` (1.5%/min by default) from the level before the charger was connected; after unplugging it waits 3 seconds and double-checks sudden jumps up.
+
+### Calibration
+
+A full charge shows which raw value really means 100%: the device reports "full" (`full_values` in the profile), or the value rose during charging and then stayed flat for 30 minutes.
+
+- Wizard profiles (`calibrate = auto`) calibrate **themselves** at the first full charge.
+- Any device can be calibrated manually: device tile → **"Fully charged now (calibrate)"** (and "Reset calibration").
+
+## Setup wizard ("Find a new device")
+
+1. Pick the dongle in the list, enter a name and type.
+2. Go through 4 recording steps: quiet 15 s → on charger → unplugged → power off/on.
+3. Enter the percentage shown by the vendor's app.
+4. The wizard looks for a byte that looks like the battery level and a charging bit, and shows the candidates.
+5. The chosen option is saved to `%APPDATA%\BatLook\profiles.ini`. "Share on GitHub" opens an issue with the ready profile and sample messages.
+
+The wizard only listens to the dongle and never sends anything. It works for devices that report the battery by themselves (`push`). Recording logs are in `%APPDATA%\BatLook\wizard\`.
+
+## For developers
+
+- **Device message viewer** — HID devices, a live hex stream of the chosen device (with channel and time), hide repeats, read feature reports (GET only), copy and save. Sends nothing to the device.
+- **Data folder** — `%APPDATA%\BatLook` (settings, profiles, history, wizard logs).
+- `tools/` — diagnostic scripts used to work out protocols (read-only HID); `docs/protocols.md` — protocol notes.
+
+## Project structure
+
+| Path | What it is |
 |---|---|
-| `src/` | исходный код, разбит по частям (устройства, Bluetooth, плашка, окно, мастер, обновления…) |
-| `src/Ui/` | главное окно: тема, свои элементы управления, страницы |
-| `files.txt` | список файлов, которые скачивает встроенное обновление; все `src/*.cs` собираются |
-| `BatLook.cs` | «мост» для обновления со старых версий (≤ 2.3.0): сам докачивает и собирает `src/`. Для своей сборки не нужен |
-| `devices.ini` | профили устройств: как читать заряд каждой модели |
-| `BatLook.manifest` | манифест exe (совместимость с Windows 10/11) |
-| `build.bat` | сборка (`src\*.cs`) и запуск |
-| `uninstall.bat` | полное удаление |
-| `tools/` | диагностические скрипты, которыми разбирался протокол (только чтение HID) |
-| `docs/protocols.md` | описание найденных протоколов |
+| `src/` | source code split by area (devices, Bluetooth, Logitech/Razer drivers, indicator, window, wizard, updater…) |
+| `src/Ui/` | main window: theme, custom controls, pages |
+| `src/Lang.cs` | interface translations |
+| `files.txt` | files the built-in updater downloads; every `src/*.cs` is compiled |
+| `BatLook.cs` | bridge for updating from old versions (≤ 2.3.0); not needed for your own build |
+| `devices.ini` | device profiles |
+| `BatLook.ico`, `BatLook.manifest` | app icon and exe manifest |
+| `build.bat` / `uninstall.bat` | build and run / full removal |
 
-## Профили устройств
+## Contributing
 
-Приложение не «знает» конкретные модели — оно знает общие типы протоколов, а параметры модели берёт из профиля.
-Профили читаются из `devices.ini` (приходит с обновлениями) и `%APPDATA%\BatLook\profiles.ini` (свои профили; тот же `[id]` переопределяет).
-Описание всех полей — в начале `devices.ini`. Типы протоколов:
-
-- `push` — донгл сам присылает отчёт с зарядом (Attack Shark X11);
-- `request` — BatLook раз в минуту отправляет устройству **только запрос заряда** и разбирает ответ. В профиль попадают лишь безопасные запросы чтения; команды, меняющие настройки, туда не пишутся.
-
-Известные устройства в `devices.ini`: Attack Shark X11 (проверено), HyperX Cloud III S Wireless (формат ответа подтверждён, протокол — по [cloud3s-web-control](https://github.com/Tomlacko/cloud3s-web-control)), HyperX Cloud II Wireless, HyperX Cloud Alpha 2 Wireless, SteelSeries Arctis Nova 7 / 7X / Gen 2 — последние по открытым описаниям протоколов (HeadsetControl), на живых устройствах ещё не проверены. Если у вас такое — напишите в Issues, работает ли.
-
-На панели показываются все устройства, от которых хоть раз пришли данные, — каждое со своей иконкой (мышь, гарнитура, клавиатура, геймпад).
-
-## Провод и донгл одновременно
-
-BatLook слушает **все** подходящие каналы устройства сразу: донгл и само устройство на USB-кабеле
-(у многих оно на проводе — отдельное USB-устройство со своим PID). Если донгл продолжает передавать во время зарядки — тоже подхватится.
-
-Для профилей типа `push` с указанными `usage_page`, `input_len` и сигнатурой `match` (≥ 2 байт) BatLook сам находит
-устройство под новым PID того же производителя: такой канал сначала только слушается, и если от него пришло сообщение с той же сигнатурой —
-PID запоминается (`dev.<id>.pids` в `settings.ini`). Ничего не отправляется.
-
-## Скачки при подключении зарядки
-
-Многие недорогие устройства (в т.ч. Attack Shark X11) считают процент по напряжению батареи: на зарядке напряжение выше, поэтому процент
-сразу подскакивает (например, 76 → 93), а после снятия — проседает. Пока идёт зарядка, BatLook показывает рост не быстрее
-`max_charge_rate` (по умолчанию 1,5% в минуту) от уровня до подключения; после снятия — 3 секунды паузы и проверка резких скачков вверх.
-
-## Калибровка
-
-Полная зарядка показывает, какое «сырое» значение на самом деле означает 100%:
-устройство сообщает «заряжено» (`full_values` в профиле) или во время зарядки значение росло, а потом 30 минут не менялось.
-
-- Профили мастера (`calibrate = auto`) калибруются **сами** при первой полной зарядке — это исправляет неточно введённый процент и шкалы 0–255.
-- Любое устройство можно откалибровать вручную: «Устройства…» → **«Сейчас заряжено на 100%»** (и «Сбросить калибровку»).
-
-## Список устройств
-
-Меню плашки → «Устройства…»: все устройства (в том числе не найденные сейчас) с зарядом и источником профиля.
-Можно переименовать, сменить иконку, скрыть с плашки, поменять порядок, удалить свой профиль (созданный мастером).
-
-Отключённое устройство показывается на плашке прочерком `--` (без процента). Пункт меню «Показывать отключённые устройства» убирает такие значки совсем.
-Настройки хранятся в `settings.ini` (`dev.<id>.name`, `dev.<id>.type`, `dev.<id>.hidden`, `dev_order`).
-
-## Bluetooth
-
-Bluetooth-устройства подхватываются сами, без профилей и мастера: заряд берётся из того же источника, что и в «Параметры → Bluetooth» Windows
-(свойство устройства `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, подключение — `{83DA6326-97A6-4088-9453-A1923F573B29} 15`).
-Опрос раз в 30 секунд. На плашке показываются только подключённые устройства; иконка выбирается по названию.
-
-## Уведомления
-
-Всплывают над панелью задач справа: **мало заряда** (20%), **критически мало** (10%), **заряжено полностью**, по желанию — **подключение/отключение**.
-Включаются и выключаются в меню плашки → «Уведомления». Во время полноэкранных игр и видео придерживаются и показываются после выхода.
-Пороги можно поменять в `%APPDATA%\BatLook\settings.ini` (`notify_low_level`, `notify_critical_level`).
-
-## История заряда
-
-Каждые 5 минут (и сразу при начале/конце зарядки) заряд подключённых устройств пишется в `%APPDATA%\BatLook\history.csv`.
-Меню плашки → «История заряда…»: график за 24 часа / 7 дней / 30 дней / всё время (зелёным — зарядка), средний расход в час и примерное время до разряда.
-
-## Мастер «Найти новое устройство»
-
-Меню плашки → **«Найти новое устройство…»** (при первом запуске BatLook предлагает его сам).
-
-1. Выбрать донгл в списке, указать название и тип.
-2. Пройти 4 шага записи: тишина 15 с → на зарядку → без зарядки → выключить/включить.
-3. Ввести процент, который показывает фирменная программа.
-4. Мастер ищет байт, похожий на заряд (значения 0–100, совпадает с введённым процентом), и бит зарядки (стоит только пока устройство заряжается), показывает варианты.
-5. Выбранный вариант сохраняется в `%APPDATA%\BatLook\profiles.ini`, BatLook перезапускается.
-   Кнопка «Поделиться на GitHub» открывает заявку с готовым профилем и примерами сообщений.
-
-Мастер только слушает донгл и ничего не отправляет устройству. Работает для устройств, которые сами присылают заряд (тип `push`).
-Журналы записей — в `%APPDATA%\BatLook\wizard\`.
-
-## Для разработчиков
-
-Меню плашки → «Для разработчиков»:
-- **Просмотр сообщений устройств** — список HID-устройств, живой поток сообщений выбранного устройства в hex (с номером канала и временем), скрытие повторов, чтение feature-отчётов (только GET), копирование и сохранение в файл. Ничего не отправляет устройству.
-- **Открыть папку данных** — `%APPDATA%\BatLook` (настройки, профили, история, журналы мастера).
-
-## Диагностика нового устройства (вручную)
-
-1. `tools/run_diag.bat` → `hid_report.txt`: все HID-интерфейсы (VID:PID, usage page, размеры отчётов).
-2. `tools/run_listen.bat` → `listen_log.txt`: минуту слушает донглы и логирует входящие отчёты.
-   VID/PID целевых устройств задаются в конце `listen.ps1`.
-
-## Для разработки
-
-Каждый push в `main` — это релиз: приложения пользователей подхватят его как обновление.
-Перед push обязательно поднять версию **в двух местах одинаково**:
+Every push to `main` is a release: users' apps pick it up as an update. Before pushing, bump the version **in two places**:
 
 - `version.txt`
-- `Updater.Current` в `src/Updater.cs`
+- `Updater.Current` in `src/Updater.cs`
 
-Новый файл исходников или данных нужно добавить в `files.txt`, иначе встроенное обновление его не скачает.
+New source or data files must be added to `files.txt`, otherwise the built-in updater won't download them.
+
+UI strings are written in Russian inside `L.T("...")`; English and Ukrainian translations live in the tables in `src/Lang.cs` (the Russian string is the key). A string missing from the tables is shown in Russian.

@@ -1,4 +1,4 @@
-﻿// BatLook — battery history
+// BatLook — battery history
 
 using System;
 using System.Collections.Generic;
@@ -116,9 +116,9 @@ namespace BatLook
 
         public static string FormatHours(double h)
         {
-            if (h < 1) return (int)Math.Round(h * 60) + " мин";
-            if (h < 48) return Math.Round(h, 1).ToString("0.#") + " ч";
-            return Math.Round(h / 24, 1).ToString("0.#") + " дн";
+            if (h < 1) return (int)Math.Round(h * 60) + L.T(" мин");
+            if (h < 48) return Math.Round(h, 1).ToString("0.#") + L.T(" ч");
+            return Math.Round(h / 24, 1).ToString("0.#") + L.T(" дн");
         }
 
         // id -> name, and points for every device

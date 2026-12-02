@@ -1,4 +1,4 @@
-﻿// BatLook — custom-drawn controls of the main window
+// BatLook — custom-drawn controls of the main window
 
 using System;
 using System.Collections.Generic;
@@ -33,8 +33,43 @@ namespace BatLook
             Cursor = Cursors.Hand;
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+        // hv: smoothed hover 0..1, animated by one shared timer (~140 ms fade)
+        protected float hv;
+        static readonly List<NeonControl> animating = new List<NeonControl>();
+        static System.Windows.Forms.Timer animTimer;
+
+        static void Tick(object sender, EventArgs e)
+        {
+            for (int i = animating.Count - 1; i >= 0; i--)
+            {
+                var c = animating[i];
+                if (c.IsDisposed) { animating.RemoveAt(i); continue; }
+                bool done = c.Step();
+                c.Invalidate();
+                if (done) animating.RemoveAt(i);
+            }
+            if (animating.Count == 0) animTimer.Stop();
+        }
+
+        // advance animations; return true when nothing is moving anymore
+        protected virtual bool Step()
+        {
+            float target = hover ? 1f : 0f;
+            float d = target - hv;
+            if (Math.Abs(d) < 0.02f) { hv = target; return true; }
+            hv += Math.Sign(d) * Math.Min(Math.Abs(d), 0.12f);
+            return false;
+        }
+
+        protected void Animate()
+        {
+            if (!animating.Contains(this)) animating.Add(this);
+            if (animTimer == null) { animTimer = new System.Windows.Forms.Timer { Interval = 15 }; animTimer.Tick += Tick; }
+            if (!animTimer.Enabled) animTimer.Start();
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Animate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Animate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
 
@@ -78,15 +113,15 @@ namespace BatLook
                 }
                 else if (Style == Kind.Primary)
                 {
-                    if (hover) Theme.Glow(g, path, Theme.Accent, 1f);
+                    if (hv > 0) Theme.Glow(g, path, Theme.Accent, hv);
                     using (var b = new LinearGradientBrush(r, down ? Theme.Mix(Theme.Accent, Color.Black, 0.2f) : Theme.Accent, Theme.Accent2, 0f))
                         g.FillPath(b, path);
                 }
                 else
                 {
-                    if (hover) Theme.Glow(g, path, edge, 0.7f);
-                    using (var b = new SolidBrush(hover ? Theme.CardHover : Theme.Card)) g.FillPath(b, path);
-                    using (var p = new Pen(hover ? edge : Theme.Border, 1.2f * Theme.Scale)) g.DrawPath(p, path);
+                    if (hv > 0) Theme.Glow(g, path, edge, 0.7f * hv);
+                    using (var b = new SolidBrush(Theme.Mix(Theme.Card, Theme.CardHover, hv))) g.FillPath(b, path);
+                    using (var p = new Pen(Theme.Mix(Theme.Border, edge, hv), 1.2f * Theme.Scale)) g.DrawPath(p, path);
                 }
             }
             Color fg = !Enabled ? Theme.Dim : Style == Kind.Primary ? Color.FromArgb(10, 12, 20) : Style == Kind.Danger ? Theme.Red : Theme.Text;
@@ -113,22 +148,34 @@ namespace BatLook
         bool on;
         public event EventHandler Changed;
 
+        float knob; // 0 = off position, 1 = on position
+
+        protected override bool Step()
+        {
+            bool h = base.Step();
+            float t = on ? 1f : 0f, d = t - knob;
+            if (Math.Abs(d) < 0.03f) { knob = t; return h; }
+            knob += Math.Sign(d) * Math.Min(Math.Abs(d), 0.16f);
+            return false;
+        }
+
         public NeonToggle(bool value)
         {
             on = value;
+            knob = on ? 1f : 0f;
             Size = new Size(Theme.Px(48), Theme.Px(26));
         }
 
         public bool On
         {
             get { return on; }
-            set { if (on == value) return; on = value; Invalidate(); }
+            set { if (on == value) return; on = value; Animate(); }
         }
 
         protected override void OnClick(EventArgs e)
         {
             on = !on;
-            Invalidate();
+            Animate();
             var c = Changed; if (c != null) c(this, EventArgs.Empty);
             base.OnClick(e);
         }
@@ -141,18 +188,19 @@ namespace BatLook
             {
                 if (on)
                 {
-                    Theme.Glow(g, path, Theme.Accent, hover ? 1f : 0.6f);
+                    Theme.Glow(g, path, Theme.Accent, 0.6f + 0.4f * hv);
                     using (var b = new LinearGradientBrush(r, Theme.Accent, Theme.Accent2, 0f)) g.FillPath(b, path);
                 }
                 else
                 {
                     using (var b = new SolidBrush(Theme.Card)) g.FillPath(b, path);
-                    using (var p = new Pen(hover ? Theme.Sub : Theme.Border, 1.4f * Theme.Scale)) g.DrawPath(p, path);
+                    using (var p = new Pen(Theme.Mix(Theme.Border, Theme.Sub, hv), 1.4f * Theme.Scale)) g.DrawPath(p, path);
                 }
             }
             float k = r.Height - 6 * Theme.Scale;
-            float kx = on ? r.Right - k - 3 * Theme.Scale : r.X + 3 * Theme.Scale;
-            using (var b = new SolidBrush(on ? Color.White : Theme.Sub)) g.FillEllipse(b, kx, r.Y + 3 * Theme.Scale, k, k);
+            float x0 = r.X + 3 * Theme.Scale, x1 = r.Right - k - 3 * Theme.Scale;
+            float e2 = knob * knob * (3 - 2 * knob);
+            using (var b = new SolidBrush(Theme.Mix(Theme.Sub, Color.White, e2))) g.FillEllipse(b, x0 + (x1 - x0) * e2, r.Y + 3 * Theme.Scale, k, k);
         }
     }
 
@@ -186,8 +234,8 @@ namespace BatLook
                 }
                 else
                 {
-                    using (var b = new SolidBrush(hover ? Theme.CardHover : Theme.Card)) g.FillPath(b, path);
-                    using (var p = new Pen(Theme.Border)) g.DrawPath(p, path);
+                    using (var b = new SolidBrush(Theme.Mix(Theme.Card, Theme.CardHover, hv))) g.FillPath(b, path);
+                    using (var p = new Pen(Theme.Mix(Theme.Border, Theme.Sub, hv * 0.5f))) g.DrawPath(p, path);
                 }
             }
             var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
@@ -240,10 +288,10 @@ namespace BatLook
 
             using (var path = Theme.Round(card, 16 * s))
             {
-                if (hover && live) Theme.Glow(g, path, lc, 0.55f);
-                using (var b = new LinearGradientBrush(card, hover ? Theme.CardHover : Theme.Card, Theme.Mix(Theme.Card, Theme.Bg, 0.4f), 90f))
+                if (hv > 0 && live) Theme.Glow(g, path, lc, 0.55f * hv);
+                using (var b = new LinearGradientBrush(card, Theme.Mix(Theme.Card, Theme.CardHover, hv), Theme.Mix(Theme.Card, Theme.Bg, 0.4f), 90f))
                     g.FillPath(b, path);
-                using (var p = new Pen(hover ? Color.FromArgb(150, lc) : Theme.Border, 1.2f * s)) g.DrawPath(p, path);
+                using (var p = new Pen(Theme.Mix(Theme.Border, Theme.Mix(Theme.Card, lc, 0.6f), hv), 1.2f * s)) g.DrawPath(p, path);
             }
 
             // icon badge
@@ -260,7 +308,7 @@ namespace BatLook
             float tx = badge.Right + 12 * s, tw = card.Right - tx - 40 * s;
             var sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             using (var b = new SolidBrush(Theme.Text)) g.DrawString(d.P.Name, Theme.F(11f, true), b, new RectangleF(tx, badge.Y + 1 * s, tw, 24 * s), sfL);
-            string sub = Theme.TypeName(d.P.Type) + (d.P.Protocol == "bluetooth" ? " · Bluetooth" : "") + (d.Hidden ? " · скрыто с панели" : "");
+            string sub = Theme.TypeName(d.P.Type) + (d.P.Protocol == "bluetooth" ? " · Bluetooth" : d.P.Protocol == "logitech" ? " · Logitech HID++" : d.P.Protocol == "razer" ? " · Razer" : "") + (d.Hidden ? L.T(" · скрыто с панели") : "");
             using (var b = new SolidBrush(Theme.Sub)) g.DrawString(sub, Theme.F(9f, false), b, new RectangleF(tx, badge.Y + 24 * s, tw, 20 * s), sfL);
 
             // "more" button
@@ -307,11 +355,11 @@ namespace BatLook
             // status line
             string st;
             Color dot;
-            if (!d.Connected) { st = "Не подключено" + (d.LastUpdate.Year > 2000 ? " · было " + d.LastUpdate.ToString("dd.MM HH:mm") : ""); dot = Theme.Dim; }
-            else if (d.Percent < 0) { st = "Подключено · ждём данные"; dot = Theme.Amber; }
-            else if (d.Charging) { st = "Заряжается · " + d.LastUpdate.ToString("HH:mm"); dot = Theme.Green; }
-            else { st = "Подключено · обновлено " + d.LastUpdate.ToString("HH:mm"); dot = Theme.Accent; }
-            if (d.P.CalibratedMax > 0) st += " · калибр.";
+            if (!d.Connected) { st = L.T("Не подключено") + (d.LastUpdate.Year > 2000 ? L.T(" · было ") + d.LastUpdate.ToString("dd.MM HH:mm") : ""); dot = Theme.Dim; }
+            else if (d.Percent < 0) { st = L.T("Подключено · ждём данные"); dot = Theme.Amber; }
+            else if (d.Charging) { st = L.T("Заряжается · ") + d.LastUpdate.ToString("HH:mm"); dot = Theme.Green; }
+            else { st = L.T("Подключено · обновлено ") + d.LastUpdate.ToString("HH:mm"); dot = Theme.Accent; }
+            if (d.P.CalibratedMax > 0) st += L.T(" · калибр.");
             float sy = card.Bottom - 28 * s;
             using (var b = new SolidBrush(dot)) g.FillEllipse(b, card.X + 17 * s, sy + 5 * s, 7 * s, 7 * s);
             using (var b = new SolidBrush(Theme.Sub)) g.DrawString(st, Theme.F(8.5f, false), b, new RectangleF(card.X + 30 * s, sy, card.Width - 40 * s, 18 * s), sfL);
@@ -333,18 +381,18 @@ namespace BatLook
             var card = new RectangleF(6 * s, 6 * s, Width - 12 * s, Height - 12 * s);
             using (var path = Theme.Round(card, 16 * s))
             {
-                if (hover) Theme.Glow(g, path, Theme.Accent2, 0.6f);
-                using (var b = new SolidBrush(hover ? Theme.Card : Theme.Bg)) g.FillPath(b, path);
-                using (var p = new Pen(hover ? Theme.Accent2 : Theme.Border, 1.4f * s) { DashStyle = DashStyle.Dash }) g.DrawPath(p, path);
+                if (hv > 0) Theme.Glow(g, path, Theme.Accent2, 0.6f * hv);
+                using (var b = new SolidBrush(Theme.Mix(Theme.Bg, Theme.Card, hv))) g.FillPath(b, path);
+                using (var p = new Pen(Theme.Mix(Theme.Border, Theme.Accent2, hv), 1.4f * s) { DashStyle = DashStyle.Dash }) g.DrawPath(p, path);
             }
             var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            using (var b = new SolidBrush(hover ? Theme.Accent2 : Theme.Sub))
+            using (var b = new SolidBrush(Theme.Mix(Theme.Sub, Theme.Accent2, hv)))
             {
                 g.DrawString("", Theme.Icons(20f), b, new RectangleF(card.X, card.Y + card.Height * 0.22f, card.Width, 40 * s), sf);
-                g.DrawString("Найти новое устройство", Theme.F(10.5f, true), b, new RectangleF(card.X, card.Y + card.Height * 0.5f, card.Width, 26 * s), sf);
+                g.DrawString(L.T("Найти новое устройство"), Theme.F(10.5f, true), b, new RectangleF(card.X, card.Y + card.Height * 0.5f, card.Width, 26 * s), sf);
             }
             using (var b = new SolidBrush(Theme.Dim))
-                g.DrawString("мастер подберёт профиль для донгла", Theme.F(8.5f, false), b, new RectangleF(card.X, card.Y + card.Height * 0.66f, card.Width, 22 * s), sf);
+                g.DrawString(L.T("мастер подберёт профиль для донгла"), Theme.F(8.5f, false), b, new RectangleF(card.X, card.Y + card.Height * 0.66f, card.Width, 22 * s), sf);
         }
     }
 
@@ -392,7 +440,7 @@ namespace BatLook
             if (Points.Count == 0)
             {
                 var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                using (var b = new SolidBrush(Theme.Sub)) g.DrawString("За этот период данных нет", Theme.F(10f, false), b, new RectangleF(left, top, right - left, bottom - top), sf);
+                using (var b = new SolidBrush(Theme.Sub)) g.DrawString(L.T("За этот период данных нет"), Theme.F(10f, false), b, new RectangleF(left, top, right - left, bottom - top), sf);
                 return;
             }
 
@@ -515,10 +563,10 @@ namespace BatLook
                 var l = new Label { Text = label, AutoSize = true, Location = new Point(Theme.Px(18), Theme.Px(16)), ForeColor = Theme.Sub, Font = Theme.F(9.5f, false) };
                 var t = new TextBox { Text = value, BackColor = Theme.Card, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.F(11f, false) };
                 t.SetBounds(Theme.Px(18), Theme.Px(44), Theme.Px(384), Theme.Px(30));
-                var ok = new NeonButton("Сохранить", NeonButton.Kind.Primary);
+                var ok = new NeonButton(L.T("Сохранить"), NeonButton.Kind.Primary);
                 ok.SetBounds(Theme.Px(178), Theme.Px(96), Theme.Px(120), Theme.Px(36));
                 ok.Click += (s, e) => { f.DialogResult = DialogResult.OK; f.Close(); };
-                var cancel = new NeonButton("Отмена", NeonButton.Kind.Normal);
+                var cancel = new NeonButton(L.T("Отмена"), NeonButton.Kind.Normal);
                 cancel.SetBounds(Theme.Px(306), Theme.Px(96), Theme.Px(96), Theme.Px(36));
                 cancel.Click += (s, e) => { f.DialogResult = DialogResult.Cancel; f.Close(); };
                 t.KeyDown += (s, e) =>

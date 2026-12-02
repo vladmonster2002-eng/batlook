@@ -1,4 +1,4 @@
-﻿// BatLook — self-update from GitHub
+// BatLook — self-update from GitHub
 
 using System;
 using System.Collections.Generic;
@@ -23,7 +23,7 @@ namespace BatLook
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.4.0";
+        public const string Current = "2.5.0";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
@@ -132,21 +132,23 @@ namespace BatLook
                     File.WriteAllBytes(local, Download(f));
                     if (f.StartsWith("src/") && f.EndsWith(".cs")) sources.Add("\"" + local + "\"");
                 }
-                if (sources.Count == 0) return "В files.txt нет исходников (src/*.cs).";
+                if (sources.Count == 0) return L.T("В files.txt нет исходников (src/*.cs).");
 
                 string csc = FindCsc();
-                if (csc == null) return "Не найден компилятор C# (.NET Framework 4).";
+                if (csc == null) return L.T("Не найден компилятор C# (.NET Framework 4).");
                 string newExe = Path.Combine(tmp, "BatLook.exe");
+                string ico = Path.Combine(tmp, "BatLook.ico");
+                string icoArg = File.Exists(ico) ? "/win32icon:\"" + ico + "\" " : "";
                 var psi = new ProcessStartInfo(csc,
-                    "/nologo /target:winexe /optimize+ /codepage:65001 /win32manifest:\"" + Path.Combine(tmp, "BatLook.manifest") + "\" /out:\"" + newExe + "\" /r:System.Windows.Forms.dll /r:System.Drawing.dll " + string.Join(" ", sources.ToArray()));
+                    "/nologo /target:winexe /optimize+ /codepage:65001 " + icoArg + "/win32manifest:\"" + Path.Combine(tmp, "BatLook.manifest") + "\" /out:\"" + newExe + "\" /r:System.Windows.Forms.dll /r:System.Drawing.dll " + string.Join(" ", sources.ToArray()));
                 psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
                 psi.WorkingDirectory = tmp;
                 using (var p = Process.Start(psi))
                 {
                     string output = p.StandardOutput.ReadToEnd();
-                    if (!p.WaitForExit(120000)) return "Сборка не завершилась за 2 минуты.";
+                    if (!p.WaitForExit(120000)) return L.T("Сборка не завершилась за 2 минуты.");
                     if (p.ExitCode != 0 || !File.Exists(newExe))
-                        return "Ошибка сборки новой версии:\n\n" + (output.Length > 1500 ? output.Substring(0, 1500) : output);
+                        return L.T("Ошибка сборки новой версии:\n\n") + (output.Length > 1500 ? output.Substring(0, 1500) : output);
                 }
 
                 // a running exe can't be overwritten, but it can be renamed
@@ -166,7 +168,7 @@ namespace BatLook
                 Process.Start(exe, "--updated");
                 return null;
             }
-            catch (Exception ex) { return "Не удалось обновить: " + ex.Message; }
+            catch (Exception ex) { return L.T("Не удалось обновить: ") + ex.Message; }
         }
 
         public static void Cleanup()

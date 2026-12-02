@@ -33,3 +33,20 @@
   пример: `0C 02 03 01 00 06 58 0F B8` → 88%, 4024 мВ
 
 - Формат **запроса** не найден: `0C 02 03 00 00 06` и `0C 02 03 00 06` ответа не дали. Нужна запись USB-трафика NGENUITY (Wireshark + USBPcap).
+
+## Logitech HID++ 2.0 (built-in driver, `src/Vendors.cs`)
+
+- Channel: VID `046D`, usage page `FF00`, usage `0002` (long reports, ID `0x11`, 20 bytes).
+- Request: `11 <device index> <feature index> <function<<4 | sw id> <16 bytes params>`; device index `FF` = the device itself, `01..06` = receiver slots.
+- Root (feature index `00`): function 0 = get feature index by feature ID, function 1 = ping.
+- `0x1004` Unified Battery, function 1: `[state of charge %] [level flags 1/2/4/8] [charging: 0 no, 1 yes, 2 slow, 3 complete]`.
+- `0x1000` Battery Status, function 0: `[level %] [next level] [status: 0 discharging, 1 recharging, 2 almost full, 3 full, 4 slow]`.
+- `0x1001` Battery Voltage, function 0: `[mV hi] [mV lo] [flags, bit 7 = on charger]` → % via a Li-ion curve.
+- `0x0005` Device Name: function 0 = length, 1 = name chunk from offset, 2 = type (0 keyboard, 3 mouse, 4 touchpad, 5 trackball…).
+- Errors: `11 <idx> FF <feature index> <function|sw id> <code>`.
+
+## Razer (built-in driver)
+
+- Feature report ID 0, 90 bytes: `status, transaction id, remaining(2), protocol, data size, class, command, args[80], crc (xor of bytes 2..87), reserved`.
+- Battery: class `07` command `80`, size 2 → `args[1]` = 0..255. Charging: class `07` command `84` → `args[1]` = 1.
+- Status: `01` busy, `02` ok, `03` failure, `04` timeout, `05` not supported. Transaction id `1F` / `FF` / `3F` depending on the model.

@@ -135,8 +135,10 @@ namespace BatLookBridge
 
             string exe = Path.Combine(tmp, "BatLook.exe");
             string manifest = Path.Combine(tmp, "BatLook.manifest");
+            string ico = Path.Combine(tmp, "BatLook.ico");
             var psi = new ProcessStartInfo(csc,
                 "/nologo /target:winexe /optimize+ /codepage:65001 " + (File.Exists(manifest) ? "/win32manifest:\"" + manifest + "\" " : "") +
+                (File.Exists(ico) ? "/win32icon:\"" + ico + "\" " : "") +
                 "/out:\"" + exe + "\" /r:System.Windows.Forms.dll /r:System.Drawing.dll " + string.Join(" ", sources.ToArray()));
             psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
             psi.WorkingDirectory = tmp;
