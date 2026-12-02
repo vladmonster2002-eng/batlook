@@ -200,6 +200,22 @@ namespace BatLook
             catch { }
         }
 
+        // last lines of the log that mention one of the words (for bug reports)
+        public static List<string> Tail(string[] words, int max)
+        {
+            var res = new List<string>();
+            try
+            {
+                string[] lines;
+                lock (lk) { if (!File.Exists(PathName)) return res; lines = File.ReadAllLines(PathName); }
+                for (int i = lines.Length - 1; i >= 0 && res.Count < max; i--)
+                    foreach (var w in words)
+                        if (w.Length > 0 && lines[i].IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0) { res.Insert(0, lines[i]); break; }
+            }
+            catch { }
+            return res;
+        }
+
         public static string Cls(IntPtr h)
         {
             if (h == IntPtr.Zero) return "null";

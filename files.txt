@@ -22,5 +22,6 @@ src/Vendors.cs
 src/Widget.cs
 src/Wizard.cs
 src/Ui/Controls.cs
+src/Ui/Dialog.cs
 src/Ui/MainForm.cs
 src/Ui/Theme.cs

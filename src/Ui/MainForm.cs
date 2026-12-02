@@ -316,16 +316,19 @@ namespace BatLook
             foreach (Control c in tiles.Controls) oldTiles.Add(c);
             tiles.Controls.Clear();
             foreach (var c in oldTiles) c.Dispose();
+            int n = 0;
             foreach (var d in list)
             {
                 var t = new DeviceTile(d);
                 t.MenuRequested = ShowTileMenu;
                 t.DoubleClick += (s, e) => { histDevice = ((DeviceTile)s).D.P.Id; Go("history"); };
                 tiles.Controls.Add(t);
+                t.Appear(n++);
             }
             var add = new AddTile();
             add.Click += (s, e) => AppActions.Run(AppActions.OpenWizard);
             tiles.Controls.Add(add);
+            add.Appear(n);
             LayoutTiles();
             tiles.ResumeLayout();
         }
@@ -371,21 +374,24 @@ namespace BatLook
             var cal = new ToolStripMenuItem(L.T("Сейчас заряжено на 100% (калибровка)")) { Enabled = d.P.Protocol != "bluetooth" && d.P.Protocol != "logitech" && d.P.Protocol != "razer" && d.Connected && d.Raw > 0 };
             cal.Click += (s, e) =>
             {
-                if (MessageBox.Show(this, L.T("Устройство «") + d.P.Name + L.T("» сейчас заряжено полностью?\n\nBatLook запомнит текущее значение (") + d.Raw + L.T(") как 100%."),
+                if (DarkDialog.Show(this, L.T("Устройство «") + d.P.Name + L.T("» сейчас заряжено полностью?\n\nBatLook запомнит текущее значение (") + d.Raw + L.T(") как 100%."),
                                     L.T("BatLook — калибровка"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 { Calibration.Set(d, d.Raw, false); t.Invalidate(); }
             };
             var calReset = new ToolStripMenuItem(L.T("Сбросить калибровку")) { Enabled = d.P.CalibratedMax > 0 };
             calReset.Click += (s, e) => { Calibration.Reset(d); t.Invalidate(); };
-            tileMenu.Items.AddRange(new ToolStripItem[] { rename, icon, show, new ToolStripSeparator(), hist, left, right, new ToolStripSeparator(), cal, calReset });
+            var report = new ToolStripMenuItem(L.T("Сообщить, как работает…"));
+            report.Click += (s, e) => ReportDevice(d);
+            tileMenu.Items.AddRange(new ToolStripItem[] { rename, icon, show, new ToolStripSeparator(), hist, left, right, new ToolStripSeparator(), cal, calReset,
+                                                          new ToolStripSeparator(), report });
             if (d.P.Source == "profiles.ini")
             {
                 var del = new ToolStripMenuItem(L.T("Удалить профиль…"));
                 del.Click += (s, e) =>
                 {
-                    if (MessageBox.Show(this, L.T("Удалить профиль «") + d.P.Name + L.T("»?\n\nBatLook перезапустится."), "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    if (DarkDialog.Show(this, L.T("Удалить профиль «") + d.P.Name + L.T("»?\n\nBatLook перезапустится."), "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                     try { Profiles.DeleteUser(d.P.Id); History.Forget(d.P.Id); }
-                    catch (Exception ex) { MessageBox.Show(this, L.T("Не удалось удалить: ") + ex.Message, "BatLook"); return; }
+                    catch (Exception ex) { DarkDialog.Show(this, L.T("Не удалось удалить: ") + ex.Message, "BatLook"); return; }
                     Process.Start(Application.ExecutablePath, "--updated");
                     Application.Exit();
                 };
@@ -394,6 +400,53 @@ namespace BatLook
             }
             Theme.Tall(tileMenu);
             tileMenu.Show(Cursor.Position);
+        }
+
+        // opens a GitHub issue with everything needed to check (or fix) support for this model
+        void ReportDevice(DeviceState d)
+        {
+            string q = d.Percent >= 0 && d.Connected
+                ? L.T("BatLook показывает «") + d.P.Name + "»: " + d.Percent + "%" + (d.Charging ? " (" + L.T("заряжается") + ")" : "") + ".\n\n" +
+                  L.T("Это совпадает с фирменной программой или индикатором устройства?")
+                : L.T("Сейчас BatLook не получает данные от «") + d.P.Name + L.T("». Отправить отчёт о проблеме?");
+            string[] labels; DialogResult[] res;
+            if (d.Percent >= 0 && d.Connected)
+            {
+                labels = new[] { L.T("Да, всё верно"), L.T("Нет, неправильно"), L.T("Отмена") };
+                res = new[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel };
+            }
+            else
+            {
+                labels = new[] { L.T("Отправить"), L.T("Отмена") };
+                res = new[] { DialogResult.No, DialogResult.Cancel };
+            }
+            var a = DarkDialog.Ask(this, q, L.T("Сообщить, как работает"), MessageBoxIcon.Question, labels, res);
+            if (a == DialogResult.Cancel) return;
+            bool works = a == DialogResult.Yes;
+
+            var pids = new List<string>();
+            lock (d.P.Pids) foreach (var x in d.P.Pids) pids.Add(x.ToString("X4"));
+            var sb = new StringBuilder();
+            sb.Append("**Device:** ").Append(d.P.Name).Append("\n");
+            sb.Append("**Result:** ").Append(works ? "works, the level is correct" : (d.Connected ? "the level is WRONG" : "no data")).Append("\n");
+            sb.Append("**Shown:** ").Append(d.Percent).Append("%").Append(d.Charging ? ", charging" : "").Append(d.Connected ? "" : ", not connected").Append("\n");
+            if (!works && d.Connected) sb.Append("**Real level (please fill in):** \n");
+            sb.Append("**Profile:** `").Append(d.P.Id).Append("`, protocol `").Append(d.P.Protocol).Append("`, source `").Append(d.P.Source).Append("`\n");
+            if (d.P.Vid != 0) sb.Append("**USB:** ").Append(d.P.Vid.ToString("X4")).Append(":").Append(string.Join(" ", pids.ToArray())).Append("\n");
+            sb.Append("**Raw value:** ").Append(d.Raw).Append(d.P.CalibratedMax > 0 ? ", calibrated max " + d.P.CalibratedMax : "").Append("\n");
+            sb.Append("**BatLook:** ").Append(Updater.Current).Append(", ").Append(Environment.OSVersion.VersionString).Append("\n\n");
+            var log = Dbg.Tail(new[] { d.P.Id, d.P.Protocol == "logitech" ? "logitech" : "", d.P.Protocol == "razer" ? "razer" : "" }, 25);
+            if (log.Count > 0)
+            {
+                sb.Append("Log:\n```\n");
+                foreach (var l in log) sb.Append(l.Length > 200 ? l.Substring(0, 200) : l).Append("\n");
+                sb.Append("```\n");
+            }
+            string body = sb.ToString();
+            if (body.Length > 5500) body = body.Substring(0, 5500) + "\n```\n";
+            string title = (works ? "[works] " : "[problem] ") + d.P.Name;
+            string url = "https://github.com/vladmonster2002-eng/batlook/issues/new?title=" + Uri.EscapeDataString(title) + "&body=" + Uri.EscapeDataString(body);
+            try { Process.Start(url); } catch (Exception ex) { DarkDialog.Show(this, ex.Message, "BatLook"); }
         }
 
         // ---- history
@@ -549,7 +602,7 @@ namespace BatLook
                     Settings.Set("lang", v);
                     foreach (Control c in langBox.Controls) { var np = c as NeonPill; if (np != null) { np.Selected = (string)np.Tag2 == v; np.Invalidate(); } }
                     if (L.Resolve(v) == L.Code) return;
-                    if (MessageBox.Show(this, L.T("Язык изменится после перезапуска BatLook. Перезапустить сейчас?"), "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    if (DarkDialog.Show(this, L.T("Язык изменится после перезапуска BatLook. Перезапустить сейчас?"), "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                     Process.Start(Application.ExecutablePath, "--updated");
                     Application.Exit();
                 };

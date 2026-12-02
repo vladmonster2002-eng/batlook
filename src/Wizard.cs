@@ -254,6 +254,137 @@ namespace BatLook
         }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // For devices that report the battery only when asked: tries the read-only battery queries of
+    // already verified profiles (devices.ini / built-in) of the same vendor. One query at a time,
+    // only on channels with the same usage page, only after the user agreed. Never guesses commands.
+    // ---------------------------------------------------------------------------------------------
+    class ProbeHit
+    {
+        public Profile Fam;
+        public HidInfo Col;
+        public int Pct = -1;
+        public bool Charging, Offline;
+        public List<string> Samples = new List<string>();
+
+        public override string ToString()
+        {
+            string st = Offline ? L.T("устройство выключено") : L.T("Заряд ") + Pct + "%" + (Charging ? "  ·  " + L.T("заряжается") : "");
+            return L.T("Ответ на запрос «") + Fam.Name + "»:   " + st + L.T("   —   канал ") + Col.UsagePage.ToString("X4") + "/" + Col.Usage.ToString("X4");
+        }
+    }
+
+    static class Probe
+    {
+        static bool SameVendor(ushort a, ushort b)
+        {
+            if (a == b) return true;
+            // HyperX: old Kingston id and the HP id after the sale of the brand
+            bool ha = a == 0x0951 || a == 0x03F0, hb = b == 0x0951 || b == 0x03F0;
+            return ha && hb;
+        }
+
+        static bool PageOk(Profile p, HidInfo c) { return c.InLen > 0 && (p.UsagePage < 0 || c.UsagePage == p.UsagePage); }
+
+        // verified query families that could fit this device
+        public static List<Profile> Families(DevGroup g)
+        {
+            var res = new List<Profile>();
+            foreach (var p in Profiles.Load())
+            {
+                if (p.Protocol != "request" || p.Requests.Count == 0) continue;
+                if (p.Source != "devices.ini" && p.Source != "built-in") continue;   // never the user's own, unchecked profiles
+                if (!SameVendor(p.Vid, g.Vid)) continue;
+                if (!g.Cols.Exists(c => PageOk(p, c))) continue;
+                res.Add(p);
+            }
+            return res;
+        }
+
+        public static string Describe(List<Profile> fams)
+        {
+            var sb = new StringBuilder();
+            foreach (var p in fams)
+            {
+                sb.Append("• ").Append(p.Name).Append(":  ");
+                var parts = new List<string>();
+                foreach (var r in p.Requests) parts.Add(string.Join(" ", Array.ConvertAll(r, b => b.ToString("X2"))));
+                sb.Append(string.Join("  |  ", parts.ToArray())).Append("\n");
+            }
+            return sb.ToString();
+        }
+
+        public static List<ProbeHit> Run(DevGroup g, List<Profile> fams)
+        {
+            var hits = new List<ProbeHit>();
+            foreach (var p in fams)
+                foreach (var c in g.Cols)
+                {
+                    if (!PageOk(p, c)) continue;
+                    var h = Try(p, c);
+                    if (h != null) hits.Add(h);
+                }
+            return hits;
+        }
+
+        static ProbeHit Try(Profile p, HidInfo c)
+        {
+            var reports = new List<byte[]>();
+            var rh = Native.CreateFile(c.Path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (rh.IsInvalid) { rh.Dispose(); return null; }
+            var t = new Thread(() =>
+            {
+                var buf = new byte[c.InLen];
+                try
+                {
+                    while (true)
+                    {
+                        int n;
+                        if (!Native.ReadFile(rh, buf, buf.Length, out n, IntPtr.Zero)) return;
+                        var d = new byte[n]; Array.Copy(buf, d, n);
+                        lock (reports) reports.Add(d);
+                    }
+                }
+                catch { }
+            });
+            t.IsBackground = true; t.Start();
+            try
+            {
+                Thread.Sleep(150);
+                foreach (var req in p.Requests)
+                {
+                    Devices.SendRequest(p, c.Path, req, c.OutLen, c.FeatLen);
+                    Thread.Sleep(500);
+                }
+                Thread.Sleep(700);
+            }
+            finally
+            {
+                try { Native.CancelIoEx(rh, IntPtr.Zero); } catch { }
+                try { rh.Dispose(); } catch { }
+            }
+
+            ProbeHit hit = null;
+            List<byte[]> got;
+            lock (reports) got = new List<byte[]>(reports);
+            foreach (var d in got)
+            {
+                int pct, raw, chgRaw; bool chg, off;
+                int kind = Devices.Interpret(p, d, d.Length, out pct, out raw, out chg, out chgRaw, out off);
+                if (kind == 0) continue;
+                if (hit == null) hit = new ProbeHit { Fam = p, Col = c };
+                if (hit.Samples.Count < 6) hit.Samples.Add(string.Join(" ", Array.ConvertAll(d.Length > 24 ? SubArray(d, 24) : d, b => b.ToString("X2"))));
+                if (kind == 1 && off) hit.Offline = true;
+                else if (kind == 1) { hit.Pct = pct; hit.Offline = false; if (p.ChargingMatch == null && p.ChargingByte >= 0) hit.Charging = chg; }
+                else if (kind == 2) hit.Charging = chg;
+            }
+            Dbg.Log("wizard probe " + p.Id + " on " + c.UsagePage.ToString("X4") + ": " + got.Count + " reports, " + (hit == null ? "no answer" : hit.ToString()));
+            return hit != null && (hit.Pct >= 0 || hit.Offline) ? hit : null;
+        }
+
+        static byte[] SubArray(byte[] d, int n) { var r = new byte[n]; Array.Copy(d, r, n); return r; }
+    }
+
     class WizardForm : Form
     {
         readonly Label title = new Label(), info = new Label(), status = new Label();
@@ -276,6 +407,9 @@ namespace BatLook
         List<Candidate> cands = new List<Candidate>();
         Candidate chosen;
         string savedId = "", savedIni = "", logPath = "";
+        List<Profile> families = new List<Profile>();
+        readonly Button probeBtn = new Button();
+        bool probing;
 
         public WizardForm()
         {
@@ -319,6 +453,8 @@ namespace BatLook
             pctUnknown.CheckedChanged += (s, e) => pctBox.Enabled = !pctUnknown.Checked;
             candList.SetBounds(0, 0, 600, 240);
             candList.HorizontalScrollbar = true;
+            probeBtn.Text = L.T("Отправить запросы чтения заряда");
+            probeBtn.Click += (s, e) => StartProbe();
 
             tick.Interval = 250;
             tick.Tick += (s, e) => OnTick();
@@ -400,9 +536,15 @@ namespace BatLook
                     break;
                 case 6:
                     title.Text = L.T("Результат");
-                    body.Controls.Add(candList);
+                    if (families.Count > 0 && candList.Items.Count == 0)
+                    {
+                        probeBtn.SetBounds(0, 0, 320, 34);
+                        probeBtn.Enabled = !probing;
+                        body.Controls.Add(probeBtn);
+                    }
+                    else body.Controls.Add(candList);
                     nextBtn.Text = L.T("Сохранить профиль");
-                    nextBtn.Enabled = cands.Count > 0;
+                    nextBtn.Enabled = candList.Items.Count > 0;
                     extraBtn.Text = L.T("Открыть журнал записи"); extraBtn.Visible = logPath.Length > 0;
                     break;
                 case 7:
@@ -429,7 +571,7 @@ namespace BatLook
             {
                 case 0:
                     sel = devList.SelectedItem as DevGroup;
-                    if (sel == null) { MessageBox.Show(this, L.T("Выберите устройство в списке."), "BatLook"); return; }
+                    if (sel == null) { DarkDialog.Show(this, L.T("Выберите устройство в списке."), "BatLook"); return; }
                     if (nameBox.Text.Trim().Length == 0) nameBox.Text = sel.Title;
                     if (rec != null) rec.Stop();
                     rec = new Recorder(sel.Cols);
@@ -437,7 +579,7 @@ namespace BatLook
                     if (rec.Opened == 0)
                     {
                         rec.Stop(); rec = null;
-                        MessageBox.Show(this, L.T("Windows не даёт читать ни один канал этого устройства. Так бывает с обычными мышами и клавиатурами. Выберите другое устройство — обычно это донгл."), "BatLook");
+                        DarkDialog.Show(this, L.T("Windows не даёт читать ни один канал этого устройства. Так бывает с обычными мышами и клавиатурами. Выберите другое устройство — обычно это донгл."), "BatLook");
                         return;
                     }
                     step = 1;
@@ -525,12 +667,17 @@ namespace BatLook
             foreach (var c in cands) candList.Items.Add(c);
             if (cands.Count > 0) candList.SelectedIndex = 0;
 
-            if (rec.Count == 0)
+            families = rec.Count == 0 || cands.Count == 0 ? Probe.Families(sel) : new List<Profile>();
+            if (rec.Count == 0 && families.Count > 0)
+                info.Text = L.T("Устройство само ничего не присылает — оно сообщает заряд только в ответ на запрос. ") +
+                            L.T("Для устройств этого производителя есть проверенные запросы, которые только спрашивают заряд и ничего не меняют. Нажмите кнопку ниже — BatLook покажет, что именно отправит, и спросит разрешения.");
+            else if (rec.Count == 0)
                 info.Text = L.T("За время записи устройство не прислало ни одного сообщения. Скорее всего, оно сообщает заряд только по запросу фирменной программы — ") +
                             L.T("такие устройства BatLook пока не поддерживает.\n\nЖурнал записи сохранён, его можно приложить к заявке на GitHub.");
             else if (cands.Count == 0)
                 info.Text = L.T("Сообщения есть (") + rec.Count + L.T("), но значения, похожего на заряд") + (userPct >= 0 ? " " + userPct + "%" : "") +
-                            L.T(", в них не нашлось. Проверьте процент или пройдите запись ещё раз — особенно шаги с зарядкой и выключением.");
+                            L.T(", в них не нашлось. Проверьте процент или пройдите запись ещё раз — особенно шаги с зарядкой и выключением.") +
+                            (families.Count > 0 ? " " + L.T("Ещё можно попробовать проверенные запросы чтения заряда — кнопка ниже.") : "");
             else if (cands[0].MatchesUser)
                 info.Text = L.T("Похоже, нашли! Выберите вариант, в котором процент совпадает с настоящим — обычно это первый. ") +
                             L.T("Если в варианте указана зарядка — BatLook будет показывать и её. При первой полной зарядке BatLook сам уточнит шкалу.");
@@ -540,6 +687,44 @@ namespace BatLook
             else
                 info.Text = L.T("Точного совпадения с указанным процентом нет — возможно, процент был указан неточно. Ниже — значения, похожие на заряд. ") +
                             L.T("Выберите правдоподобный вариант: при первой полной зарядке BatLook сам откалибрует шкалу (или нажмите «Сейчас заряжено на 100%» в «Устройствах»).");
+        }
+
+        void StartProbe()
+        {
+            if (probing || sel == null || families.Count == 0) return;
+            string msg = L.T("BatLook отправит устройству только эти запросы чтения заряда — по одному, один раз:") + "\n\n" + Probe.Describe(families) + "\n" +
+                         L.T("Они взяты из проверенных профилей устройств того же производителя и ничего не меняют в настройках. Отправить?");
+            if (DarkDialog.Show(this, msg, "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            probing = true;
+            probeBtn.Enabled = false;
+            status.Text = L.T("Отправляю запросы…");
+            var g = sel; var fams = families;
+            var t = new Thread(() =>
+            {
+                List<ProbeHit> hits;
+                try { hits = Probe.Run(g, fams); } catch (Exception ex) { Dbg.Log("probe: " + ex.Message); hits = new List<ProbeHit>(); }
+                try { BeginInvoke(new Action(() => ProbeDone(hits))); } catch { }
+            });
+            t.IsBackground = true; t.Start();
+        }
+
+        void ProbeDone(List<ProbeHit> hits)
+        {
+            probing = false;
+            status.Text = "";
+            candList.Items.Clear();
+            foreach (var h in hits) candList.Items.Add(h);
+            if (hits.Count > 0)
+            {
+                candList.SelectedIndex = 0;
+                info.Text = hits[0].Offline
+                    ? L.T("Устройство ответило, но сейчас оно выключено. Включите его и нажмите «Назад» → «Далее», чтобы проверить ещё раз, или сохраните профиль.")
+                    : L.T("Устройство ответило! Сверьте процент с фирменной программой и сохраните профиль.");
+            }
+            else
+                info.Text = L.T("Ни один проверенный запрос не подошёл — значит, у этой модели свой протокол. Журнал сохранён: приложите его к заявке на GitHub, и поддержку можно будет добавить.");
+            families = hits.Count > 0 ? families : new List<Profile>();
+            ShowStep();
         }
 
         string WriteLog()
@@ -569,8 +754,12 @@ namespace BatLook
             catch (Exception ex) { Dbg.Log("wizard log: " + ex.Message); return ""; }
         }
 
+        ProbeHit probeHit;
+
         bool SaveProfile()
         {
+            probeHit = candList.SelectedItem as ProbeHit;
+            if (probeHit != null) return SaveRequestProfile(probeHit);
             chosen = candList.SelectedItem as Candidate;
             if (chosen == null && cands.Count > 0) chosen = cands[0];
             if (chosen == null) return false;
@@ -603,10 +792,40 @@ namespace BatLook
             try { Profiles.SaveUser(savedId, savedIni); }
             catch (Exception ex)
             {
-                MessageBox.Show(this, L.T("Не удалось сохранить профиль: ") + ex.Message, "BatLook");
+                DarkDialog.Show(this, L.T("Не удалось сохранить профиль: ") + ex.Message, "BatLook");
                 return false;
             }
             Dbg.Log("wizard saved profile:\r\n" + savedIni);
+            return true;
+        }
+
+        // copy of the verified family profile for this exact device
+        bool SaveRequestProfile(ProbeHit h)
+        {
+            string name = nameBox.Text.Trim();
+            if (name.Length == 0) name = sel.Title;
+            savedId = Slug(name);
+            var sb = new StringBuilder();
+            sb.AppendLine("[" + savedId + "]");
+            sb.AppendLine("name = " + name);
+            sb.AppendLine("type = " + TypeIds[Math.Max(0, typeBox.SelectedIndex)]);
+            sb.AppendLine("vid = " + sel.Vid.ToString("X4"));
+            sb.AppendLine("pid = " + sel.Pid.ToString("X4"));
+            foreach (var line in h.Fam.Lines)
+            {
+                string key = line.Split('=')[0].Trim().ToLowerInvariant();
+                if (key == "name" || key == "type" || key == "vid" || key == "pid") continue;
+                sb.AppendLine(line);
+            }
+            sb.AppendLine("; queries from [" + h.Fam.Id + "], checked by the wizard");
+            savedIni = sb.ToString();
+            try { Profiles.SaveUser(savedId, savedIni); }
+            catch (Exception ex)
+            {
+                DarkDialog.Show(this, L.T("Не удалось сохранить профиль: ") + ex.Message, "BatLook");
+                return false;
+            }
+            Dbg.Log("wizard saved request profile:\r\n" + savedIni);
             return true;
         }
 
@@ -617,6 +836,12 @@ namespace BatLook
             sb.Append("**USB:** ").Append(sel.Vid.ToString("X4")).Append(":").Append(sel.Pid.ToString("X4")).Append("\n");
             sb.Append(L.T("**Заряд при записи:** ")).Append(userPct >= 0 ? userPct + "%" : L.T("неизвестно")).Append("\n\n");
             sb.Append("```ini\n").Append(savedIni.Replace("\r", "")).Append("```\n\n");
+            if (probeHit != null)
+            {
+                sb.Append(L.T("Ответы на проверенные запросы:")).Append("\n```\n");
+                foreach (var line in probeHit.Samples) sb.Append(line).Append("\n");
+                sb.Append("```\n\n");
+            }
             sb.Append(L.T("Примеры сообщений (фаза: 1 тишина, 2 зарядка, 3 без зарядки, 4 выкл/вкл):\n```\n"));
             int n = 0;
             foreach (var r in rec.Snapshot())
@@ -628,7 +853,7 @@ namespace BatLook
             sb.Append(L.T("```\n\n_Создано мастером BatLook ")).Append(Updater.Current).Append("_\n");
             string url = "https://github.com/vladmonster2002-eng/batlook/issues/new?title=" +
                          Uri.EscapeDataString(L.T("Профиль устройства: ") + nameBox.Text.Trim()) + "&body=" + Uri.EscapeDataString(sb.ToString());
-            try { Process.Start(url); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "BatLook"); }
+            try { Process.Start(url); } catch (Exception ex) { DarkDialog.Show(this, ex.Message, "BatLook"); }
         }
     }
 }

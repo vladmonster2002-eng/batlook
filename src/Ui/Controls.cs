@@ -54,11 +54,30 @@ namespace BatLook
         // advance animations; return true when nothing is moving anymore
         protected virtual bool Step()
         {
+            bool done = true;
+            if (appear < 1f) { appear = Math.Min(1f, appear + 0.07f); if (appear < 1f) done = false; }
             float target = hover ? 1f : 0f;
             float d = target - hv;
-            if (Math.Abs(d) < 0.02f) { hv = target; return true; }
-            hv += Math.Sign(d) * Math.Min(Math.Abs(d), 0.12f);
-            return false;
+            if (Math.Abs(d) < 0.02f) hv = target;
+            else { hv += Math.Sign(d) * Math.Min(Math.Abs(d), 0.12f); done = false; }
+            return done;
+        }
+
+        // appear animation (tiles): fades in and slides up; index staggers neighbours
+        float appear = 1f;
+        public void Appear(int index) { appear = -0.12f * index; Animate(); }
+
+        protected virtual void PaintBody(PaintEventArgs e) { }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            float a = Math.Max(0f, appear);
+            if (a >= 1f) { PaintBody(e); return; }
+            float k = 1 - (1 - a) * (1 - a) * (1 - a);   // ease-out
+            e.Graphics.TranslateTransform(0, (1 - k) * 16 * Theme.Scale);
+            PaintBody(e);
+            e.Graphics.ResetTransform();
+            using (var b = new SolidBrush(Color.FromArgb((int)(255 * (1 - k)), Theme.Bg))) e.Graphics.FillRectangle(b, ClientRectangle);
         }
 
         protected void Animate()
@@ -277,7 +296,7 @@ namespace BatLook
             base.OnMouseClick(e);
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void PaintBody(PaintEventArgs e)
         {
             var g = Prep(e);
             float s = Theme.Scale;
@@ -374,7 +393,7 @@ namespace BatLook
             Margin = new Padding(0, 0, Theme.Px(16), Theme.Px(16));
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void PaintBody(PaintEventArgs e)
         {
             var g = Prep(e);
             float s = Theme.Scale;

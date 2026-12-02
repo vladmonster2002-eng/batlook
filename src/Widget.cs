@@ -76,8 +76,8 @@ namespace BatLook
             updateItem.Click += (s, e) => StartUpdate();
             checkItem.Click += (s, e) => Updater.CheckAsync(err => Ui(() =>
             {
-                if (err != null) MessageBox.Show(L.T("Не удалось проверить обновления:\n") + err, "BatLook");
-                else if (Updater.Available == null) MessageBox.Show(L.T("У вас последняя версия (") + Updater.Current + ").", "BatLook");
+                if (err != null) DarkDialog.Show(L.T("Не удалось проверить обновления:\n") + err, "BatLook");
+                else if (Updater.Available == null) DarkDialog.Show(L.T("У вас последняя версия (") + Updater.Current + ").", "BatLook");
                 else ShowMenu();
             }));
             var notifyMenu = new ToolStripMenuItem(L.T("Уведомления"));
@@ -130,8 +130,8 @@ namespace BatLook
             AppActions.NotifySample = () => notifier.Show("Attack Shark X11", L.T("Мало заряда: осталось ") + Notifier.LowLevel + "%", Theme.Amber, "mouse", Notifier.LowLevel);
             AppActions.CheckUpdates = () => Updater.CheckAsync(err => Ui(() =>
             {
-                if (err != null) MessageBox.Show(L.T("Не удалось проверить обновления:\n") + err, "BatLook");
-                else if (Updater.Available == null) MessageBox.Show(L.T("У вас последняя версия (") + Updater.Current + ").", "BatLook");
+                if (err != null) DarkDialog.Show(L.T("Не удалось проверить обновления:\n") + err, "BatLook");
+                else if (Updater.Available == null) DarkDialog.Show(L.T("У вас последняя версия (") + Updater.Current + ").", "BatLook");
                 MainForm.NotifyChanged();
             }));
             Updater.Changed += onUpdateChanged;
@@ -234,7 +234,7 @@ namespace BatLook
                 offer.Tick += (s2, e2) =>
                 {
                     offer.Stop(); offer.Dispose();
-                    if (MessageBox.Show(L.T("BatLook будет показывать заряд беспроводных устройств на панели задач.\n\nНайти и настроить ваши устройства сейчас?"),
+                    if (DarkDialog.Show(L.T("BatLook будет показывать заряд беспроводных устройств на панели задач.\n\nНайти и настроить ваши устройства сейчас?"),
                                         "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                         OpenWizard();
                 };
@@ -292,7 +292,7 @@ namespace BatLook
                 {
                     if (err == null) { Application.Exit(); return; }
                     updating = false;
-                    MessageBox.Show(err, L.T("BatLook — обновление"));
+                    DarkDialog.Show(err, L.T("BatLook — обновление"));
                 });
             });
         }
@@ -330,7 +330,7 @@ namespace BatLook
             string bat = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "uninstall.bat");
             if (!File.Exists(bat))
             {
-                MessageBox.Show(L.T("Не найден uninstall.bat рядом с BatLook.exe"), "BatLook");
+                DarkDialog.Show(L.T("Не найден uninstall.bat рядом с BatLook.exe"), "BatLook");
                 return;
             }
             System.Diagnostics.Process.Start(bat);

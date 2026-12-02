@@ -1,0 +1,45 @@
+# Builds BatLook.exe on Windows and publishes BatLook.zip as a GitHub Release
+# whenever version.txt changes on main (every release bumps it).
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths: [version.txt]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: cmd
+        run: |
+          set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+          "%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /win32manifest:BatLook.manifest /win32icon:BatLook.ico /out:BatLook.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /recurse:src\*.cs
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = (Get-Content version.txt -Raw).Trim()
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+          New-Item -ItemType Directory BatLook | Out-Null
+          Copy-Item BatLook.exe, devices.ini, BatLook.ico, BatLook.manifest, uninstall.bat, build.bat, files.txt BatLook/
+          Copy-Item src BatLook/src -Recurse
+          Compress-Archive -Path BatLook -DestinationPath BatLook.zip
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:VERSION"
+          $notes = "Download **BatLook.zip**, unpack it to any folder (e.g. D:\BatLook) and run BatLook.exe. Updates then install from inside the app.`n`nСкачайте **BatLook.zip**, распакуйте в любую папку (например D:\BatLook) и запустите BatLook.exe. Дальше обновления ставятся из самого приложения."
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { gh release upload $tag BatLook.zip --clobber }
+          else { gh release create $tag BatLook.zip --title "BatLook $env:VERSION" --notes $notes --target $env:GITHUB_SHA }

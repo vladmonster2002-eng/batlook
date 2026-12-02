@@ -496,7 +496,7 @@ namespace BatLook
             }
         }
 
-        static void SendRequest(Profile p, string path, byte[] req, int outLen, int featLen)
+        public static void SendRequest(Profile p, string path, byte[] req, int outLen, int featLen)
         {
             bool feature = p.RequestVia == "feature";
             int size = feature ? featLen : outLen;

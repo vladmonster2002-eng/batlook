@@ -47,6 +47,7 @@ namespace BatLook
         public int CalibratedMax = 0;       // raw value that means 100% after calibration (0 = not calibrated)
         public double MaxChargeRate = 1.5;  // %/min: shown level can't rise faster while charging (0 = off)
         public int OfflineByte = -1, OfflineValue = 0;   // e.g. "headset off" while the dongle is plugged in
+        public List<string> Lines = new List<string>();  // the profile's "key = value" lines as written (to copy a profile)
 
         // protocol = request: the app asks, the device answers
         public List<byte[]> Requests = new List<byte[]>();   // first byte = report ID
@@ -187,6 +188,7 @@ charging_mask = 02
                 if (cur == null) continue;
                 int eq = line.IndexOf('=');
                 if (eq < 0) continue;
+                cur.Lines.Add(line);
                 string key = line.Substring(0, eq).Trim().ToLowerInvariant();
                 string val = line.Substring(eq + 1).Trim();
                 int c = val.IndexOf(" ;"); if (c >= 0) val = val.Substring(0, c).Trim();   // trailing comment

@@ -30,7 +30,14 @@ The indicator menu, the wizard and the message viewer use the same style.
 - battery history and drain statistics
 - calibration of devices whose raw scale isn't exactly 0–100%
 
-## Build and run
+## Install
+
+1. Download **BatLook.zip** from the [latest release](https://github.com/vladmonster2002-eng/batlook/releases/latest).
+2. Unpack it to any folder (e.g. `D:\BatLook`) and run `BatLook.exe`.
+
+The exe isn't code-signed, so Windows SmartScreen may say "Windows protected your PC" on the first start: click **More info → Run anyway**. After that, updates install from inside the app.
+
+## Build from source
 
 Nothing to install — BatLook is compiled by the C# compiler that ships with Windows (.NET Framework 4).
 
@@ -96,7 +103,11 @@ A full charge shows which raw value really means 100%: the device reports "full"
 4. The wizard looks for a byte that looks like the battery level and a charging bit, and shows the candidates.
 5. The chosen option is saved to `%APPDATA%\BatLook\profiles.ini`. "Share on GitHub" opens an issue with the ready profile and sample messages.
 
-The wizard only listens to the dongle and never sends anything. It works for devices that report the battery by themselves (`push`). Recording logs are in `%APPDATA%\BatLook\wizard\`.
+The recording only listens. Devices that report the battery **only when asked** (many headsets) send nothing during the recording: for them the wizard offers the battery read queries of already verified profiles of the same vendor (e.g. HyperX, SteelSeries). It shows exactly which bytes it will send and sends them only after you agree — one query at a time, never guessed commands. If the device answers, the profile is saved for your model.
+
+### Report how a device works
+
+Device tile → "⋯" → **"Report how it works…"**: answer whether the shown level is correct, and BatLook opens a GitHub issue with the model, USB ids, profile and the related log lines. This is how untested models (Logitech, Razer, SteelSeries…) get confirmed or fixed. Recording logs are in `%APPDATA%\BatLook\wizard\`.
 
 ## For developers
 
