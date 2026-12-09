@@ -141,6 +141,16 @@ namespace BatLook
             }
         }
 
+        // forget every setting of one device (dev.<id>.*)
+        public static void RemovePrefix(string prefix)
+        {
+            lock (KvLock)
+            {
+                foreach (var k in new List<string>(Kv.Keys)) if (k.StartsWith(prefix)) Kv.Remove(k);
+            }
+            Set("_", "");   // rewrite the file
+        }
+
         static readonly object KvLock = new object();
         public static bool GetBool(string key, bool def) { return Get(key, def ? "1" : "0") == "1"; }
         public static void SetBool(string key, bool v) { Set(key, v ? "1" : "0"); }

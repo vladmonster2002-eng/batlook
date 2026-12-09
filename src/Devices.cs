@@ -87,6 +87,37 @@ namespace BatLook
             lock (All) return All.Find(x => x.P.Id == id);
         }
 
+        // devices the user removed from BatLook ("Delete device"): not shown, not read, until restored
+        public static bool Removed(string id)
+        {
+            return ("," + Settings.Get("removed_devices", "") + ",").Contains("," + id + ",");
+        }
+
+        public static List<string> RemovedIds()
+        {
+            return new List<string>(Settings.Get("removed_devices", "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        public static void Remove(DeviceState d)
+        {
+            var ids = RemovedIds();
+            if (!ids.Contains(d.P.Id)) ids.Add(d.P.Id);
+            Settings.Set("removed_devices", string.Join(",", ids.ToArray()));
+            Settings.RemovePrefix("dev." + d.P.Id + ".");
+            try { History.Forget(d.P.Id); } catch { }
+            if (d.P.Source == "profiles.ini") try { Profiles.DeleteUser(d.P.Id); } catch { }
+            lock (All) All.Remove(d);
+            Dbg.Log("device removed: " + d.P.Id);
+            Fire();
+        }
+
+        public static void Restore(string id)
+        {
+            var ids = RemovedIds();
+            ids.Remove(id);
+            Settings.Set("removed_devices", string.Join(",", ids.ToArray()));
+        }
+
         // devices found at runtime by built-in drivers (Logitech, Razer)
         public static DeviceState Dynamic(string id, Func<Profile> make)
         {
@@ -95,6 +126,7 @@ namespace BatLook
                 var d = All.Find(x => x.P.Id == id);
                 if (d != null) return d;
                 d = new DeviceState { P = make() };
+                if (Removed(id)) return d;   // read but never shown
                 ApplyOverrides(d);
                 All.Add(d);
                 return d;
@@ -173,6 +205,7 @@ namespace BatLook
             started = true;
             foreach (var p in Profiles.Load())
             {
+                if (Removed(p.Id)) continue;
                 var d = new DeviceState { P = p };
                 ApplyOverrides(d);
                 lock (All) All.Add(d);
@@ -214,6 +247,7 @@ namespace BatLook
                         seenIds.Add(id);
                         DeviceState d;
                         lock (All) d = All.Find(x => x.P.Id == id);
+                        if (d == null && Removed(id)) continue;
                         if (d == null)
                         {
                             d = new DeviceState

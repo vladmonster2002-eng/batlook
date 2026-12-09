@@ -12,7 +12,7 @@ The interface is available in English, Ukrainian and Russian (Settings → "Inte
 
 Click the taskbar indicator → **"Open BatLook"**: a dark interface with warm orange neon.
 
-- **Devices** — tiles with level, bar and status; "⋯" or right-click for device settings (name, icon, show on taskbar, order, calibration, deleting your own profile); double-click opens the history.
+- **Devices** — tiles with level, bar and status; "⋯" or right-click for device settings (name, icon, show on taskbar, order, calibration, "Is the level right?", **Delete device** — removes it from BatLook completely; Settings → "Restore all" brings deleted devices back); double-click opens the history.
 - **Battery history** — chart per device and period, average drain, estimated time left.
 - **Notifications**, **Settings**, **For developers**, **About**.
 

@@ -574,6 +574,19 @@ namespace BatLook
                 case 0:
                     sel = devList.Selected != null ? devList.Selected.G : null;
                     if (sel == null) { DarkDialog.Show(this, L.T("Выберите устройство в списке."), "BatLook"); return; }
+                    // a device the user removed earlier: bring its known profile back instead of recording again
+                    foreach (var rp in Profiles.Load())
+                    {
+                        if (!Devices.Removed(rp.Id) || rp.Vid != sel.Vid || !rp.Pids.Contains(sel.Pid)) continue;
+                        if (DarkDialog.Show(this, L.T("BatLook уже умеет работать с этим устройством («") + rp.Name + L.T("»), но вы его удалили. Вернуть его?\n\nBatLook перезапустится."),
+                                            "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                        {
+                            Devices.Restore(rp.Id);
+                            Process.Start(Application.ExecutablePath, "--updated");
+                            Application.Exit();
+                        }
+                        return;
+                    }
                     if (nameBox.Text.Trim().Length == 0) nameBox.Text = sel.Title;
                     if (rec != null) rec.Stop();
                     rec = new Recorder(sel.Cols);

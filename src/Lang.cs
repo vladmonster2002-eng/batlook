@@ -46,6 +46,17 @@ namespace BatLook
 
         static readonly Dictionary<string, string> En = new Dictionary<string, string>
         {
+            {"Удалить устройство…", "Delete device…"},
+            {"Удалить устройство", "Delete device"},
+            {"Удалить «", "Delete “"},
+            {"» из BatLook?\n\nУстройство пропадёт с панели задач и из окна, его история заряда и настройки удалятся. ", "” from BatLook?\n\nThe device disappears from the taskbar and the window; its battery history and settings are deleted. "},
+            {"Вернуть его можно в Настройках или через «Найти новое устройство».", "You can bring it back in Settings or with “Find a new device”."},
+            {"Вернуть все", "Restore all"},
+            {"Удалённые устройства вернутся после перезапуска BatLook. Перезапустить сейчас?", "Deleted devices come back after BatLook restarts. Restart now?"},
+            {"Удалённые устройства: ", "Deleted devices: "},
+            {"Устройства, которые вы удалили из BatLook", "Devices you deleted from BatLook"},
+            {"BatLook уже умеет работать с этим устройством («", "BatLook already supports this device (“"},
+            {"»), но вы его удалили. Вернуть его?\n\nBatLook перезапустится.", "”), but you deleted it. Bring it back?\n\nBatLook will restart."},
             {"Заряд растёт, но BatLook не видит зарядку", "The level rises, but BatLook doesn't see charging"},
             {"Заряд падает, хотя устройство вроде бы заряжается", "The level drops although the device seems to be charging"},
             {"Процент скачет на десятки процентов", "The level jumps by tens of percent"},
@@ -359,6 +370,17 @@ namespace BatLook
 
         static readonly Dictionary<string, string> Uk = new Dictionary<string, string>
         {
+            {"Удалить устройство…", "Видалити пристрій…"},
+            {"Удалить устройство", "Видалити пристрій"},
+            {"Удалить «", "Видалити «"},
+            {"» из BatLook?\n\nУстройство пропадёт с панели задач и из окна, его история заряда и настройки удалятся. ", "» з BatLook?\n\nПристрій зникне з панелі завдань і з вікна, його історія заряду й налаштування видаляться. "},
+            {"Вернуть его можно в Настройках или через «Найти новое устройство».", "Повернути його можна в Налаштуваннях або через «Знайти новий пристрій»."},
+            {"Вернуть все", "Повернути всі"},
+            {"Удалённые устройства вернутся после перезапуска BatLook. Перезапустить сейчас?", "Видалені пристрої повернуться після перезапуску BatLook. Перезапустити зараз?"},
+            {"Удалённые устройства: ", "Видалені пристрої: "},
+            {"Устройства, которые вы удалили из BatLook", "Пристрої, які ви видалили з BatLook"},
+            {"BatLook уже умеет работать с этим устройством («", "BatLook уже вміє працювати з цим пристроєм («"},
+            {"»), но вы его удалили. Вернуть его?\n\nBatLook перезапустится.", "»), але ви його видалили. Повернути його?\n\nBatLook перезапуститься."},
             {"Заряд растёт, но BatLook не видит зарядку", "Заряд зростає, але BatLook не бачить зарядки"},
             {"Заряд падает, хотя устройство вроде бы заряжается", "Заряд падає, хоча пристрій ніби заряджається"},
             {"Процент скачет на десятки процентов", "Відсоток стрибає на десятки відсотків"},

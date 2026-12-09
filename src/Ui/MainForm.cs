@@ -391,20 +391,18 @@ namespace BatLook
                 tileMenu.Items.Insert(0, issue);
                 tileMenu.Items.Insert(1, new ToolStripSeparator());
             }
-            if (d.P.Source == "profiles.ini")
+            var del = new ToolStripMenuItem(L.T("Удалить устройство…"));
+            del.Click += (s, e) =>
             {
-                var del = new ToolStripMenuItem(L.T("Удалить профиль…"));
-                del.Click += (s, e) =>
-                {
-                    if (DarkDialog.Show(this, L.T("Удалить профиль «") + d.P.Name + L.T("»?\n\nBatLook перезапустится."), "BatLook", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                    try { Profiles.DeleteUser(d.P.Id); History.Forget(d.P.Id); }
-                    catch (Exception ex) { DarkDialog.Show(this, L.T("Не удалось удалить: ") + ex.Message, "BatLook"); return; }
-                    Process.Start(Application.ExecutablePath, "--updated");
-                    Application.Exit();
-                };
-                tileMenu.Items.Add(new ToolStripSeparator());
-                tileMenu.Items.Add(del);
-            }
+                if (DarkDialog.Show(this, L.T("Удалить «") + d.P.Name + L.T("» из BatLook?\n\nУстройство пропадёт с панели задач и из окна, его история заряда и настройки удалятся. ") +
+                                    L.T("Вернуть его можно в Настройках или через «Найти новое устройство»."),
+                                    L.T("Удалить устройство"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                Devices.Remove(d);
+                AppActions.Run(AppActions.RedrawWidget);
+                Go("devices");
+            };
+            tileMenu.Items.Add(new ToolStripSeparator());
+            tileMenu.Items.Add(del);
             Theme.Tall(tileMenu);
             tileMenu.Show(Cursor.Position);
         }
@@ -628,6 +626,22 @@ namespace BatLook
             var auto = new NeonToggle(Settings.Autostart);
             auto.Changed += (s, e) => { try { Settings.Autostart = ((NeonToggle)s).On; } catch { } ((NeonToggle)s).On = Settings.Autostart; };
             st.Controls.Add(new SettingRow(L.T("Запускать вместе с Windows"), L.T("BatLook появится на панели задач сразу после входа в систему"), auto, w));
+            var removed = Devices.RemovedIds();
+            if (removed.Count > 0)
+            {
+                var back = new NeonButton(L.T("Вернуть все"), NeonButton.Kind.Normal) { Width = Theme.Px(150) };
+                back.Click += (s, e) =>
+                {
+                    foreach (var id in Devices.RemovedIds()) Devices.Restore(id);
+                    if (DarkDialog.Show(this, L.T("Удалённые устройства вернутся после перезапуска BatLook. Перезапустить сейчас?"), "BatLook",
+                                        MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    {
+                        Process.Start(Application.ExecutablePath, "--updated");
+                        Application.Exit();
+                    }
+                };
+                st.Controls.Add(new SettingRow(L.T("Удалённые устройства: ") + removed.Count, L.T("Устройства, которые вы удалили из BatLook"), back, w));
+            }
             var share = new NeonToggle(Telemetry.Enabled);
             share.Changed += (s, e) => Telemetry.SetEnabled(((NeonToggle)s).On);
             st.Controls.Add(new SettingRow(L.T("Помогать улучшать поддержку устройств"),
