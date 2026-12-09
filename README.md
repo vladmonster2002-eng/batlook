@@ -104,6 +104,18 @@ A full charge shows which raw value really means 100%: the device reports "full"
 - Wizard profiles (`calibrate = auto`) calibrate **themselves** at the first full charge.
 - Any device can be calibrated manually: device tile → **"Fully charged now (calibrate)"** (and "Reset calibration").
 
+## Anonymous reports (opt-in)
+
+On the first start BatLook asks whether to help improve device support (Settings → "Help improve device support" changes it later). When allowed, BatLook sends to its receiver (`worker/`, a Cloudflare Worker that stores reports in a private repository):
+
+- **once a week** — the list of plugged-in HID devices (USB ids, product names, channel layout; microphones, lighting and similar devices are left out) and which profile or driver BatLook used;
+- **when the self-check notices a problem** — e.g. the level rises but no charging is seen, the level drops while charging, jumps by tens of percent or doesn't change for two days — a diagnostic report with the device's profile and its last raw messages (at most once per device and problem per week). The tile shows an amber "!" and "What's wrong with the device?" in its menu;
+- **your answer** to "Is the level right?" in the tile menu.
+
+Never sent: user or computer name, files, names you gave your devices; the receiver doesn't store IP addresses.
+
+BatLook also refreshes `devices.ini` from GitHub once a day, so new and fixed profiles arrive without an app update (they apply at the next start).
+
 ## Setup wizard ("Find a new device")
 
 1. Pick the dongle in the list, enter a name and type.

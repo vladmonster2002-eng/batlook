@@ -19,6 +19,8 @@ src/Program.cs
 src/Settings.cs
 src/Updater.cs
 src/Vendors.cs
+src/Health.cs
+src/Telemetry.cs
 src/Widget.cs
 src/Wizard.cs
 src/Ui/Controls.cs

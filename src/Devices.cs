@@ -40,6 +40,12 @@ namespace BatLook
         public int ChargeBasePct = -1;          // level shown when charging started
         public DateTime ChargeBaseTime;
 
+        // diagnostics (see Health, Telemetry): recent raw messages and problems noticed by the self-check
+        public readonly List<string> RawLog = new List<string>();
+        public readonly List<string> Issues = new List<string>();
+        public string RawLast = "", RawLine = "";
+        public int RawRepeat;
+
         // shown on the widget only once we have ever heard from it
         public bool Seen { get { return Connected || (Percent >= 0 && !HideWhenDisconnected); } }
     }
@@ -53,6 +59,28 @@ namespace BatLook
 
         static void Fire() { var c = Changed; if (c != null) c(); }
         public static void Notify() { Fire(); }
+
+        // keeps the last 80 raw messages of a device for diagnostic reports (repeats are counted, not stored)
+        public static void LogRaw(DeviceState d, byte[] buf, int n, int kind)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < n && i < 32; i++) { if (i > 0) sb.Append(' '); sb.Append(buf[i].ToString("X2")); }
+            string hex = sb.ToString();
+            lock (d.RawLog)
+            {
+                if (hex == d.RawLast && d.RawLog.Count > 0)
+                {
+                    d.RawRepeat++;
+                    d.RawLog[d.RawLog.Count - 1] = d.RawLine + "  x" + d.RawRepeat;
+                    return;
+                }
+                d.RawLast = hex; d.RawRepeat = 1;
+                d.RawLine = DateTime.Now.ToString("HH:mm:ss") + " k" + kind + " " + (d.Charging ? "chg " : "    ") +
+                            (d.Percent >= 0 ? d.Percent.ToString().PadLeft(3) : "  -") + "% | " + hex;
+                d.RawLog.Add(d.RawLine);
+                if (d.RawLog.Count > 80) d.RawLog.RemoveAt(0);
+            }
+        }
 
         public static DeviceState Find(string id)
         {
@@ -158,6 +186,8 @@ namespace BatLook
             }
             var bt = new Thread(BluetoothLoop); bt.IsBackground = true; bt.Start();
             Vendors.Start();
+            Health.Start();
+            Telemetry.Start();
         }
 
         static void BluetoothLoop()
@@ -288,6 +318,7 @@ namespace BatLook
                         if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
                         int pct, raw, chgRaw; bool chg, off;
                         int kind = Interpret(p, buf, n, out pct, out raw, out chg, out chgRaw, out off);
+                        if (trusted || kind != 0) LogRaw(d, buf, n, kind);
                         if (!trusted)
                         {
                             if (kind == 1 && !off)

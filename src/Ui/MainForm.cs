@@ -380,10 +380,17 @@ namespace BatLook
             };
             var calReset = new ToolStripMenuItem(L.T("Сбросить калибровку")) { Enabled = d.P.CalibratedMax > 0 };
             calReset.Click += (s, e) => { Calibration.Reset(d); t.Invalidate(); };
-            var report = new ToolStripMenuItem(L.T("Сообщить, как работает…"));
+            var report = new ToolStripMenuItem(L.T("Процент правильный? Ответить…"));
             report.Click += (s, e) => ReportDevice(d);
             tileMenu.Items.AddRange(new ToolStripItem[] { rename, icon, show, new ToolStripSeparator(), hist, left, right, new ToolStripSeparator(), cal, calReset,
                                                           new ToolStripSeparator(), report });
+            if (d.Issues.Count > 0)
+            {
+                var issue = new ToolStripMenuItem(L.T("Что не так с устройством?…")) { Tag = "accent" };
+                issue.Click += (s, e) => ShowIssues(d);
+                tileMenu.Items.Insert(0, issue);
+                tileMenu.Items.Insert(1, new ToolStripSeparator());
+            }
             if (d.P.Source == "profiles.ini")
             {
                 var del = new ToolStripMenuItem(L.T("Удалить профиль…"));
@@ -402,51 +409,58 @@ namespace BatLook
             tileMenu.Show(Cursor.Position);
         }
 
-        // opens a GitHub issue with everything needed to check (or fix) support for this model
+        // self-check findings: explain, send a diagnostic report or hide the warning
+        void ShowIssues(DeviceState d)
+        {
+            var sb = new StringBuilder();
+            lock (d.Issues) foreach (var i in d.Issues) sb.Append("• ").Append(Health.Describe(i)).Append("\n");
+            string text = L.T("BatLook заметил, что показания «") + d.P.Name + L.T("» выглядят странно:") + "\n\n" + sb + "\n" +
+                          L.T("Скорее всего, профиль этой модели неточный. Отправьте диагностику — по ней поддержку модели исправят для всех. Отправляются только данные устройства, без личных данных.");
+            var a = DarkDialog.Ask(this, text, L.T("Проверка устройства"), MessageBoxIcon.Warning,
+                new[] { L.T("Отправить диагностику"), L.T("Всё в порядке, скрыть"), L.T("Отмена") },
+                new[] { DialogResult.Yes, DialogResult.Ignore, DialogResult.Cancel });
+            if (a == DialogResult.Yes)
+                Telemetry.PostAsync(Telemetry.Diagnostic(d, "user:issues", null, -1), ok => Done(ok));
+            else if (a == DialogResult.Ignore)
+                Health.Dismiss(d);
+        }
+
+        void Done(bool ok)
+        {
+            try
+            {
+                BeginInvoke(new Action(() => DarkDialog.Show(this,
+                    ok ? L.T("Спасибо! Отчёт отправлен — он поможет исправить поддержку этой модели.") : L.T("Не удалось отправить отчёт. Проверьте интернет и попробуйте позже."),
+                    "BatLook", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning)));
+            }
+            catch { }
+        }
+
+        // "is the level correct?" — the answer (with diagnostics when it's wrong) goes to the receiver
         void ReportDevice(DeviceState d)
         {
-            string q = d.Percent >= 0 && d.Connected
-                ? L.T("BatLook показывает «") + d.P.Name + "»: " + d.Percent + "%" + (d.Charging ? " (" + L.T("заряжается") + ")" : "") + ".\n\n" +
-                  L.T("Это совпадает с фирменной программой или индикатором устройства?")
-                : L.T("Сейчас BatLook не получает данные от «") + d.P.Name + L.T("». Отправить отчёт о проблеме?");
-            string[] labels; DialogResult[] res;
             if (d.Percent >= 0 && d.Connected)
             {
-                labels = new[] { L.T("Да, всё верно"), L.T("Нет, неправильно"), L.T("Отмена") };
-                res = new[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel };
+                var a = DarkDialog.Ask(this,
+                    L.T("BatLook показывает «") + d.P.Name + "»: " + d.Percent + "%" + (d.Charging ? " (" + L.T("заряжается") + ")" : "") + ".\n\n" +
+                    L.T("Это совпадает с фирменной программой или индикатором устройства?"),
+                    L.T("Сообщить, как работает"), MessageBoxIcon.Question,
+                    new[] { L.T("Да, всё верно"), L.T("Нет, неправильно"), L.T("Отмена") },
+                    new[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel });
+                if (a == DialogResult.Cancel) return;
+                int real = -1;
+                if (a == DialogResult.No)
+                {
+                    string v = DarkPrompt.Ask(this, L.T("Сколько процентов на самом деле? (можно оставить пустым)"), "");
+                    if (v == null) return;
+                    int x; if (int.TryParse(v.Trim().TrimEnd('%'), out x) && x >= 0 && x <= 100) real = x;
+                }
+                Telemetry.PostAsync(Telemetry.Diagnostic(d, "user:feedback", a == DialogResult.Yes, real), ok => Done(ok));
+                return;
             }
-            else
-            {
-                labels = new[] { L.T("Отправить"), L.T("Отмена") };
-                res = new[] { DialogResult.No, DialogResult.Cancel };
-            }
-            var a = DarkDialog.Ask(this, q, L.T("Сообщить, как работает"), MessageBoxIcon.Question, labels, res);
-            if (a == DialogResult.Cancel) return;
-            bool works = a == DialogResult.Yes;
-
-            var pids = new List<string>();
-            lock (d.P.Pids) foreach (var x in d.P.Pids) pids.Add(x.ToString("X4"));
-            var sb = new StringBuilder();
-            sb.Append("**Device:** ").Append(d.P.Name).Append("\n");
-            sb.Append("**Result:** ").Append(works ? "works, the level is correct" : (d.Connected ? "the level is WRONG" : "no data")).Append("\n");
-            sb.Append("**Shown:** ").Append(d.Percent).Append("%").Append(d.Charging ? ", charging" : "").Append(d.Connected ? "" : ", not connected").Append("\n");
-            if (!works && d.Connected) sb.Append("**Real level (please fill in):** \n");
-            sb.Append("**Profile:** `").Append(d.P.Id).Append("`, protocol `").Append(d.P.Protocol).Append("`, source `").Append(d.P.Source).Append("`\n");
-            if (d.P.Vid != 0) sb.Append("**USB:** ").Append(d.P.Vid.ToString("X4")).Append(":").Append(string.Join(" ", pids.ToArray())).Append("\n");
-            sb.Append("**Raw value:** ").Append(d.Raw).Append(d.P.CalibratedMax > 0 ? ", calibrated max " + d.P.CalibratedMax : "").Append("\n");
-            sb.Append("**BatLook:** ").Append(Updater.Current).Append(", ").Append(Environment.OSVersion.VersionString).Append("\n\n");
-            var log = Dbg.Tail(new[] { d.P.Id, Vendors.IsBuiltIn(d.P.Protocol) ? d.P.Protocol + ":" : "" }, 25);
-            if (log.Count > 0)
-            {
-                sb.Append("Log:\n```\n");
-                foreach (var l in log) sb.Append(l.Length > 200 ? l.Substring(0, 200) : l).Append("\n");
-                sb.Append("```\n");
-            }
-            string body = sb.ToString();
-            if (body.Length > 5500) body = body.Substring(0, 5500) + "\n```\n";
-            string title = (works ? "[works] " : "[problem] ") + d.P.Name;
-            string url = "https://github.com/vladmonster2002-eng/batlook/issues/new?title=" + Uri.EscapeDataString(title) + "&body=" + Uri.EscapeDataString(body);
-            try { Process.Start(url); } catch (Exception ex) { DarkDialog.Show(this, ex.Message, "BatLook"); }
+            if (DarkDialog.Show(this, L.T("Сейчас BatLook не получает данные от «") + d.P.Name + L.T("». Отправить отчёт о проблеме?"),
+                                L.T("Сообщить, как работает"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                Telemetry.PostAsync(Telemetry.Diagnostic(d, "user:no_data", false, -1), ok => Done(ok));
         }
 
         // ---- history
@@ -614,6 +628,10 @@ namespace BatLook
             var auto = new NeonToggle(Settings.Autostart);
             auto.Changed += (s, e) => { try { Settings.Autostart = ((NeonToggle)s).On; } catch { } ((NeonToggle)s).On = Settings.Autostart; };
             st.Controls.Add(new SettingRow(L.T("Запускать вместе с Windows"), L.T("BatLook появится на панели задач сразу после входа в систему"), auto, w));
+            var share = new NeonToggle(Telemetry.Enabled);
+            share.Changed += (s, e) => Telemetry.SetEnabled(((NeonToggle)s).On);
+            st.Controls.Add(new SettingRow(L.T("Помогать улучшать поддержку устройств"),
+                L.T("Анонимно: модели устройств и записи их сообщений о заряде, когда что-то работает неправильно. Без личных данных"), share, w));
             st.Controls.Add(new SettingRow(L.T("Показывать отключённые устройства"), L.T("Выключите, чтобы значки выключенных устройств пропадали с панели задач"),
                                            BoolToggle("show_disconnected", true, () => AppActions.Run(AppActions.RedrawWidget)), w));
             var reset = new NeonButton(L.T("Вернуть"), NeonButton.Kind.Normal) { Width = Theme.Px(120) };

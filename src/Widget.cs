@@ -240,6 +240,17 @@ namespace BatLook
                 };
                 offer.Start();
             }
+            if (!Telemetry.Asked)
+            {
+                var ask = new System.Windows.Forms.Timer { Interval = 45000 };
+                ask.Tick += (s2, e2) =>
+                {
+                    foreach (Form f in Application.OpenForms) if (f is MainForm || f is WizardForm) return;   // busy: ask later
+                    ask.Stop(); ask.Dispose();
+                    Telemetry.Ask(null);
+                };
+                ask.Start();
+            }
             ThreadPool.QueueUserWorkItem(_ => { Thread.Sleep(3000); Updater.Cleanup(); });
 
             // react instantly when the active window changes (Start menu, alt-tab, games) instead of waiting for the timer

@@ -23,7 +23,7 @@ namespace BatLook
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.7.0";
+        public const string Current = "2.8.0";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit
@@ -56,7 +56,7 @@ namespace BatLook
         static string AppDir { get { return Path.GetDirectoryName(Application.ExecutablePath); } }
         static string TempDir { get { return Path.Combine(Path.GetTempPath(), "BatLookUpdate"); } }
 
-        static WebClient Client()
+        public static WebClient Client()
         {
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
             var wc = new WebClient();
@@ -79,6 +79,13 @@ namespace BatLook
                 }
             }
             catch (Exception ex) { Dbg.Log("update: commit lookup failed (" + ex.Message + "), using branch URL"); return null; }
+        }
+
+        // a data file from the newest commit of main (used for the daily devices.ini refresh)
+        public static byte[] Fetch(string file)
+        {
+            latestSha = LatestSha();
+            return Download(file);
         }
 
         static byte[] Download(string file)

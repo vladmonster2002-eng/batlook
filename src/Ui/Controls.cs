@@ -327,8 +327,18 @@ namespace BatLook
             float tx = badge.Right + 12 * s, tw = card.Right - tx - 40 * s;
             var sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             using (var b = new SolidBrush(Theme.Text)) g.DrawString(d.P.Name, Theme.F(11f, true), b, new RectangleF(tx, badge.Y + 1 * s, tw, 24 * s), sfL);
-            string sub = Theme.TypeName(d.P.Type) + Vendors.Label(d.P.Protocol) + (d.Hidden ? L.T(" · скрыто с панели") : "");
-            using (var b = new SolidBrush(Theme.Sub)) g.DrawString(sub, Theme.F(9f, false), b, new RectangleF(tx, badge.Y + 24 * s, tw, 20 * s), sfL);
+            string sub = d.Issues.Count > 0 ? L.T("Похоже, что-то не так — нажмите «⋯»")
+                       : Theme.TypeName(d.P.Type) + Vendors.Label(d.P.Protocol) + (d.Hidden ? L.T(" · скрыто с панели") : "");
+            using (var b = new SolidBrush(d.Issues.Count > 0 ? Theme.Amber : Theme.Sub)) g.DrawString(sub, Theme.F(9f, false), b, new RectangleF(tx, badge.Y + 24 * s, tw, 20 * s), sfL);
+
+            // self-check warning: small amber "!" on the icon badge
+            if (d.Issues.Count > 0)
+            {
+                var w = new RectangleF(badge.Right - 12 * s, badge.Y - 5 * s, 17 * s, 17 * s);
+                using (var b = new SolidBrush(Theme.Amber)) g.FillEllipse(b, w);
+                using (var b = new SolidBrush(Theme.Bg))
+                    g.DrawString("!", Theme.F(8.5f, true), b, w, new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            }
 
             // "more" button
             moreRect = new RectangleF(card.Right - 38 * s, card.Y + 12 * s, 28 * s, 28 * s);
