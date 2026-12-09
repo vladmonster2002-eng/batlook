@@ -1,0 +1,25 @@
+# Deploys the report receiver (worker/) to Cloudflare Workers whenever its code changes.
+# Secrets (repository settings): CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, REPORTS_TOKEN.
+name: worker
+
+on:
+  push:
+    branches: [main]
+    paths: [worker/**, .github/workflows/worker.yml]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to Cloudflare
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: worker
+          secrets: |
+            REPORTS_TOKEN
+        env:
+          REPORTS_TOKEN: ${{ secrets.REPORTS_TOKEN }}

@@ -1,0 +1,11 @@
+# BatLook receiver — deployed by .github/workflows/worker.yml (do not deploy by hand)
+name = "batlook"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+REPORTS_REPO = "vladmonster2002-eng/batlook-reports"
+
+[observability]
+enabled = true
