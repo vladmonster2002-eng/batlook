@@ -245,9 +245,14 @@ namespace BatLook
                 var ask = new System.Windows.Forms.Timer { Interval = 45000 };
                 ask.Tick += (s2, e2) =>
                 {
-                    foreach (Form f in Application.OpenForms) if (f is MainForm || f is WizardForm) return;   // busy: ask later
+                    Form owner = null;
+                    foreach (Form f in Application.OpenForms)
+                    {
+                        if (f is WizardForm) return;               // setting a device up: ask later
+                        if (f is MainForm && f.Visible) owner = f;   // the window is open: ask over it
+                    }
                     ask.Stop(); ask.Dispose();
-                    Telemetry.Ask(null);
+                    Telemetry.Ask(owner);
                 };
                 ask.Start();
             }
