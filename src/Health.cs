@@ -16,6 +16,7 @@ namespace BatLook
         public const string FallsWhileCharging = "falls_while_charging";
         public const string Jumpy = "jumpy";
         public const string Stuck = "stuck";
+        public const string VendorApp = "vendor_app:";   // + the app's name, e.g. "vendor_app:Razer Synapse"
 
         struct Point { public DateTime T; public int Pct; public bool Chg; }
 
@@ -24,13 +25,19 @@ namespace BatLook
             public readonly List<Point> Points = new List<Point>();
             public int LastPct = -1;
             public DateTime LastChange = DateTime.Now, Since = DateTime.Now;
+            public DateTime SilentSince = DateTime.MinValue;
         }
 
         static readonly Dictionary<string, Track> tracks = new Dictionary<string, Track>();
         static bool started;
 
+        public static bool IsVendorApp(string issue) { return issue.StartsWith(VendorApp); }
+
         public static string Describe(string issue)
         {
+            if (IsVendorApp(issue))
+                return L.T("Устройство молчит, а запущена программа «") + issue.Substring(VendorApp.Length) +
+                       L.T("». Она может занимать устройство: закройте её (и в трее тоже) или уберите из автозапуска, если BatLook не видит заряд");
             switch (issue)
             {
                 case RiseWithoutCharging: return L.T("Заряд растёт, но BatLook не видит зарядку");
@@ -77,15 +84,43 @@ namespace BatLook
             Devices.Notify();
         }
 
+        // vendor-app warnings come and go by themselves: they vanish once the device answers or the app is closed
+        static void UpdateVendorIssues(DeviceState d, List<string> apps)
+        {
+            string ign = "," + Settings.Get("dev." + d.P.Id + ".ignore_issues", "") + ",";
+            bool changed = false;
+            lock (d.Issues)
+            {
+                changed |= d.Issues.RemoveAll(i => IsVendorApp(i) && !apps.Contains(i)) > 0;
+                foreach (var a in apps)
+                    if (!ign.Contains("," + a + ",") && !d.Issues.Contains(a)) { d.Issues.Add(a); changed = true; Dbg.Log("health: " + d.P.Id + " " + a); }
+            }
+            if (changed) Devices.Notify();
+        }
+
         static void Check()
         {
             List<DeviceState> all;
             lock (Devices.All) all = new List<DeviceState>(Devices.All);
             DateTime now = DateTime.Now;
+            HashSet<string> running = null;
             foreach (var d in all)
             {
                 Track tr;
                 lock (tracks) if (!tracks.TryGetValue(d.P.Id, out tr)) tracks[d.P.Id] = tr = new Track();
+
+                // a connected device that gives no level (or stopped giving it) while its maker's app runs
+                bool silent = d.Connected && (d.Percent < 0 || Devices.IsStale(d)) && d.P.Protocol != "bluetooth";
+                if (!silent) tr.SilentSince = DateTime.MinValue;
+                else if (tr.SilentSince == DateTime.MinValue) tr.SilentSince = now;
+                var apps = new List<string>();
+                if (silent && (now - tr.SilentSince).TotalMinutes >= 3)
+                {
+                    if (running == null) running = VendorApps.Running();
+                    foreach (var a in VendorApps.For(d.P.Vid, running)) apps.Add(VendorApp + a);
+                }
+                UpdateVendorIssues(d, apps);
+
                 if (!d.Connected || d.Percent < 0 || (now - d.LastUpdate).TotalMinutes > 10)
                 {
                     tr.Points.Clear(); tr.LastPct = -1; tr.Since = now; tr.LastChange = now;

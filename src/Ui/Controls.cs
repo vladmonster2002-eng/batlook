@@ -327,7 +327,10 @@ namespace BatLook
             float tx = badge.Right + 12 * s, tw = card.Right - tx - 40 * s;
             var sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             using (var b = new SolidBrush(Theme.Text)) g.DrawString(d.P.Name, Theme.F(11f, true), b, new RectangleF(tx, badge.Y + 1 * s, tw, 24 * s), sfL);
-            string sub = d.Issues.Count > 0 ? L.T("Похоже, что-то не так — нажмите «⋯»")
+            string app = null;
+            lock (d.Issues) foreach (var i in d.Issues) if (Health.IsVendorApp(i)) { app = i.Substring(Health.VendorApp.Length); break; }
+            string sub = app != null ? L.T("Может мешать ") + app + L.T(" — нажмите «⋯»")
+                       : d.Issues.Count > 0 ? L.T("Похоже, что-то не так — нажмите «⋯»")
                        : Theme.TypeName(d.P.Type) + Vendors.Label(d.P.Protocol) + (d.Hidden ? L.T(" · скрыто с панели") : "");
             using (var b = new SolidBrush(d.Issues.Count > 0 ? Theme.Amber : Theme.Sub)) g.DrawString(sub, Theme.F(9f, false), b, new RectangleF(tx, badge.Y + 24 * s, tw, 20 * s), sfL);
 

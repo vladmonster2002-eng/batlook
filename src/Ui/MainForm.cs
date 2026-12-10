@@ -410,6 +410,21 @@ namespace BatLook
         // self-check findings: explain, send a diagnostic report or hide the warning
         void ShowIssues(DeviceState d)
         {
+            bool onlyApps = true;
+            lock (d.Issues) foreach (var i in d.Issues) if (!Health.IsVendorApp(i)) onlyApps = false;
+            if (onlyApps)
+            {
+                // not a profile problem: nothing to send, just explain
+                var tb = new StringBuilder();
+                lock (d.Issues) foreach (var i in d.Issues) tb.Append("• ").Append(Health.Describe(i)).Append("\n");
+                var r = DarkDialog.Ask(this, L.T("«") + d.P.Name + L.T("» сейчас не сообщает заряд.") + "\n\n" + tb + "\n" +
+                                             L.T("Предупреждение исчезнет само, когда устройство снова ответит."),
+                    L.T("Проверка устройства"), MessageBoxIcon.Information,
+                    new[] { L.T("Понятно"), L.T("Больше не показывать") },
+                    new[] { DialogResult.OK, DialogResult.Ignore });
+                if (r == DialogResult.Ignore) Health.Dismiss(d);
+                return;
+            }
             var sb = new StringBuilder();
             lock (d.Issues) foreach (var i in d.Issues) sb.Append("• ").Append(Health.Describe(i)).Append("\n");
             string text = L.T("BatLook заметил, что показания «") + d.P.Name + L.T("» выглядят странно:") + "\n\n" + sb + "\n" +
