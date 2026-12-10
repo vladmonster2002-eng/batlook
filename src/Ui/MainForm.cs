@@ -701,7 +701,7 @@ namespace BatLook
             st.Controls.Add(new SettingRow(L.T("Показывать отключённые устройства"), L.T("Выключите, чтобы значки выключенных устройств пропадали с панели задач"),
                                            BoolToggle("show_disconnected", true, () => AppActions.Run(AppActions.RedrawWidget)), w));
             var styleBox = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0) };
-            string[][] styles = { new[] { "device", L.T("Значки") }, new[] { "number", L.T("Цифра") }, new[] { "ring", L.T("Кольцо") }, new[] { "battery", L.T("Батарейка") } };
+            string[][] styles = { new[] { "device", L.T("Значки") }, new[] { "ring", L.T("Кольцо") } };
             foreach (var sv in styles)
             {
                 var pill = new NeonPill(sv[1]) { Selected = sv[0] == Widget.TaskbarStyle, Tag2 = sv[0], Margin = new Padding(0, 0, Theme.Px(6), 0) };
@@ -716,7 +716,7 @@ namespace BatLook
             }
             styleBox.AutoSize = false;
             styleBox.Size = styleBox.PreferredSize;
-            st.Controls.Add(new SettingRow(L.T("Вид на панели задач"), L.T("Значки устройств, только цифра, кольцо или батарейка"), styleBox, w));
+            st.Controls.Add(new SettingRow(L.T("Вид на панели задач"), L.T("Значки устройств с процентами или кольца со значком внутри"), styleBox, w));
             st.Controls.Add(new SettingRow(L.T("Только самое разряженное"), L.T("На панели задач остаётся одно устройство — то, которое пора заряжать первым"),
                                            BoolToggle("widget_lowest", false, () => AppActions.Run(AppActions.RedrawWidget)), w));
             var reset = new NeonButton(L.T("Вернуть"), NeonButton.Kind.Normal) { Width = Theme.Px(120) };

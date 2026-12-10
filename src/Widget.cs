@@ -558,13 +558,13 @@ namespace BatLook
             return v;
         }
 
-        // taskbar look: device icons (default), number only, ring, battery
+        // taskbar look: device icons with the percentage (default), or rings with the device icon inside
         public static string TaskbarStyle
         {
             get
             {
                 string st = Settings.Get("widget_style", "device");
-                return st == "number" || st == "ring" || st == "battery" ? st : "device";
+                return st == "ring" ? st : "device";
             }
         }
 
@@ -573,9 +573,7 @@ namespace BatLook
         {
             switch (TaskbarStyle)
             {
-                case "number": iw = ih = 0; break;
                 case "ring": iw = ih = (float)Math.Round(h * 0.6f); break;
-                case "battery": IconSize("other", h, out iw, out ih); break;
                 default: IconSize(d.P.Type, h, out iw, out ih); break;
             }
         }
@@ -611,7 +609,7 @@ namespace BatLook
             string txt = ItemText(d);
             float tw = txt.Length == 0 ? 0 : g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic).Width;
             float w = iw + (iw > 0 && tw > 0 ? 7 * scale : 0) + tw;
-            if (d.Charging && Live(d)) w += 4 * scale + BoltHeight(h) * 0.55f;
+            if (d.Charging && Live(d) && TaskbarStyle != "ring") w += 4 * scale + BoltHeight(h) * 0.55f;   // the ring turns green instead
             return w;
         }
 
@@ -680,8 +678,8 @@ namespace BatLook
                     float iw, ih; ItemIcon(d, h, out iw, out ih);
                     float ix = x, iy = (h - ih) / 2f;
                     string style = TaskbarStyle;
-                    if (style == "ring") DrawRing(g, ix, iy, iw, pct, Live(d) ? Devices.Mark(d) : "", col, fg, alpha);
-                    else if (iw > 0) DrawIcon(g, style == "battery" ? "other" : d.P.Type, ix, iy, iw, ih, pct, col, alpha, stroke);
+                    if (style == "ring") DrawRing(g, ix, iy, iw, d.P.Type, pct, col, fg, alpha, stroke);
+                    else if (iw > 0) DrawIcon(g, d.P.Type, ix, iy, iw, ih, pct, col, alpha, stroke);
 
                     // update available: small blue dot at the top-right of the first icon (or of the number)
                     if (first && Updater.Available != null)
@@ -702,7 +700,7 @@ namespace BatLook
                         float ty = (h - sz.Height) / 2f;
                         if (txt.Length > 0) g.DrawString(txt, font, br, tx, ty, StringFormat.GenericTypographic);
 
-                        if (charging && pct >= 0)
+                        if (charging && pct >= 0 && style != "ring")
                         {
                             float bh = BoltHeight(h), bw = bh * 0.55f;
                             float bx = tx + sz.Width + 4 * scale, by = (h - bh) / 2f;
@@ -723,8 +721,9 @@ namespace BatLook
             return bmp;
         }
 
-        // ring style: a faint full circle, the charged part as an arc from the top, the number inside
-        void DrawRing(Graphics g, float x, float y, float dia, int pct, string mark, Color col, Color fg, int alpha)
+        // ring style: a faint full circle, the charged part as an arc from the top, the device icon inside
+        // (the colour says the rest: green while charging, red when low)
+        void DrawRing(Graphics g, float x, float y, float dia, string type, int pct, Color col, Color fg, int alpha, float stroke)
         {
             float pw = Math.Max(2f, 2.6f * scale);
             float r = pw / 2f;
@@ -733,12 +732,14 @@ namespace BatLook
             if (pct > 0)
                 using (var arc = new Pen(col, pw) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     g.DrawArc(arc, x + r, y + r, dia - pw, dia - pw, -90, Math.Max(4f, 360f * pct / 100f));
-            string num = pct < 0 ? "–" : mark + pct;
-            float fs = dia * (num.Length >= 3 ? 0.36f : 0.44f);
-            using (var f = new Font("Segoe UI Semibold", fs, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var br = new SolidBrush(col))
-            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString(num, f, br, new RectangleF(x - dia * 0.2f, y, dia * 1.4f, dia + 1), sf);
+
+            // the device icon, outline only, fitted into the middle of the ring
+            float iw, ih; IconSize(type, 100, out iw, out ih);
+            float room = (dia - 2 * pw) * 0.62f;
+            float k = room / Math.Max(iw, ih);
+            iw *= k; ih *= k;
+            if (type != "mouse" && type != "headset") { iw *= 0.92f; ih *= 0.92f; }
+            DrawIcon(g, type, x + (dia - iw) / 2f, y + (dia - ih) / 2f, iw, ih, 0, col, alpha, Math.Max(1.1f, stroke * 0.85f));
         }
 
         // outline of the part of the icon that "fills up" with charge
