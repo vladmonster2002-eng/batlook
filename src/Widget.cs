@@ -535,8 +535,40 @@ namespace BatLook
         {
             var v = Devices.Visible;
             if (v.Count == 0) v.Add(new DeviceState { P = new Profile { Id = "none", Name = "-", Type = "mouse" } });
+            if (v.Count > 1 && Settings.GetBool("widget_lowest", false))
+            {
+                // only the device that needs the charger first (the first one if none reports a level)
+                DeviceState low = null;
+                foreach (var d in v) if (Live(d) && (low == null || d.Percent < low.Percent)) low = d;
+                v = new List<DeviceState> { low ?? v[0] };
+            }
             return v;
         }
+
+        // taskbar look: device icons (default), number only, ring, battery
+        public static string TaskbarStyle
+        {
+            get
+            {
+                string st = Settings.Get("widget_style", "device");
+                return st == "number" || st == "ring" || st == "battery" ? st : "device";
+            }
+        }
+
+        // the icon box of one item in the current style (0 x 0 = no icon)
+        static void ItemIcon(DeviceState d, int h, out float iw, out float ih)
+        {
+            switch (TaskbarStyle)
+            {
+                case "number": iw = ih = 0; break;
+                case "ring": iw = ih = (float)Math.Round(h * 0.6f); break;
+                case "battery": IconSize("other", h, out iw, out ih); break;
+                default: IconSize(d.P.Type, h, out iw, out ih); break;
+            }
+        }
+
+        // the text next to the icon ("" in the ring style: the number is inside the ring)
+        static string ItemText(DeviceState d) { return TaskbarStyle == "ring" ? "" : Label(d); }
 
         // icon box for a device type, relative to the taskbar height
         public static void IconSize(string type, int h, out float iw, out float ih)
@@ -562,9 +594,10 @@ namespace BatLook
 
         float ItemWidth(Graphics g, Font font, DeviceState d, int h)
         {
-            float iw, ih; IconSize(d.P.Type, h, out iw, out ih);
-            float tw = g.MeasureString(Label(d), font, PointF.Empty, StringFormat.GenericTypographic).Width;
-            float w = iw + 7 * scale + tw;
+            float iw, ih; ItemIcon(d, h, out iw, out ih);
+            string txt = ItemText(d);
+            float tw = txt.Length == 0 ? 0 : g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic).Width;
+            float w = iw + (iw > 0 && tw > 0 ? 7 * scale : 0) + tw;
             if (d.Charging && Live(d)) w += 4 * scale + BoltHeight(h) * 0.55f;
             return w;
         }
@@ -596,7 +629,7 @@ namespace BatLook
             if (x + w > b.Right) x = b.Right - w;
             int y = b.Bottom - h;
 
-            var parts = new List<string> { x.ToString(), y.ToString(), w.ToString(), h.ToString(), light.ToString(), (Updater.Available != null).ToString() };
+            var parts = new List<string> { x.ToString(), y.ToString(), w.ToString(), h.ToString(), light.ToString(), (Updater.Available != null).ToString(), TaskbarStyle };
             foreach (var d in items) parts.Add(d.P.Id + ":" + d.Percent + ":" + d.Charging + ":" + d.Connected);
             string key = string.Join("|", parts.ToArray());
             if (!force && key == lastKey) return;
@@ -631,26 +664,30 @@ namespace BatLook
                     int alpha = (fresh && pct >= 0) ? 255 : 130;
                     col = Color.FromArgb(alpha, col);
 
-                    float iw, ih; IconSize(d.P.Type, h, out iw, out ih);
+                    float iw, ih; ItemIcon(d, h, out iw, out ih);
                     float ix = x, iy = (h - ih) / 2f;
-                    DrawIcon(g, d.P.Type, ix, iy, iw, ih, pct, col, alpha, stroke);
+                    string style = TaskbarStyle;
+                    if (style == "ring") DrawRing(g, ix, iy, iw, pct, Live(d) ? Devices.Mark(d) : "", col, fg, alpha);
+                    else if (iw > 0) DrawIcon(g, style == "battery" ? "other" : d.P.Type, ix, iy, iw, ih, pct, col, alpha, stroke);
 
-                    // update available: small blue dot at the top-right of the first icon
+                    // update available: small blue dot at the top-right of the first icon (or of the number)
                     if (first && Updater.Available != null)
                     {
                         float dd = 5.5f * scale;
+                        float dx = iw > 0 ? ix + iw - dd * 0.4f : ix + ItemWidth(g, font, d, h) - dd * 0.2f;
+                        float dy = iw > 0 ? iy - dd * 0.5f : h * 0.22f;
                         using (var br = new SolidBrush(Color.FromArgb(255, 60, 150, 255)))
-                            g.FillEllipse(br, ix + iw - dd * 0.4f, iy - dd * 0.5f, dd, dd);
+                            g.FillEllipse(br, dx, dy, dd, dd);
                     }
                     first = false;
 
-                    string txt = Label(d);
+                    string txt = ItemText(d);
                     using (var br = new SolidBrush(col))
                     {
-                        SizeF sz = g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic);
-                        float tx = ix + iw + 7 * scale;
+                        SizeF sz = txt.Length == 0 ? SizeF.Empty : g.MeasureString(txt, font, PointF.Empty, StringFormat.GenericTypographic);
+                        float tx = ix + iw + (iw > 0 && txt.Length > 0 ? 7 * scale : 0);
                         float ty = (h - sz.Height) / 2f;
-                        g.DrawString(txt, font, br, tx, ty, StringFormat.GenericTypographic);
+                        if (txt.Length > 0) g.DrawString(txt, font, br, tx, ty, StringFormat.GenericTypographic);
 
                         if (charging && pct >= 0)
                         {
@@ -671,6 +708,24 @@ namespace BatLook
                 }
             }
             return bmp;
+        }
+
+        // ring style: a faint full circle, the charged part as an arc from the top, the number inside
+        void DrawRing(Graphics g, float x, float y, float dia, int pct, string mark, Color col, Color fg, int alpha)
+        {
+            float pw = Math.Max(2f, 2.6f * scale);
+            float r = pw / 2f;
+            using (var back = new Pen(Color.FromArgb(alpha * 55 / 255, fg), pw))
+                g.DrawEllipse(back, x + r, y + r, dia - pw, dia - pw);
+            if (pct > 0)
+                using (var arc = new Pen(col, pw) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawArc(arc, x + r, y + r, dia - pw, dia - pw, -90, Math.Max(4f, 360f * pct / 100f));
+            string num = pct < 0 ? "–" : mark + pct;
+            float fs = dia * (num.Length >= 3 ? 0.36f : 0.44f);
+            using (var f = new Font("Segoe UI Semibold", fs, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var br = new SolidBrush(col))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(num, f, br, new RectangleF(x - dia * 0.2f, y, dia * 1.4f, dia + 1), sf);
         }
 
         // outline of the part of the icon that "fills up" with charge

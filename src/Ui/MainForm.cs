@@ -674,6 +674,25 @@ namespace BatLook
                 L.T("Анонимно: модели устройств и записи их сообщений о заряде, когда что-то работает неправильно. Без личных данных"), share, w));
             st.Controls.Add(new SettingRow(L.T("Показывать отключённые устройства"), L.T("Выключите, чтобы значки выключенных устройств пропадали с панели задач"),
                                            BoolToggle("show_disconnected", true, () => AppActions.Run(AppActions.RedrawWidget)), w));
+            var styleBox = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0) };
+            string[][] styles = { new[] { "device", L.T("Значки") }, new[] { "number", L.T("Цифра") }, new[] { "ring", L.T("Кольцо") }, new[] { "battery", L.T("Батарейка") } };
+            foreach (var sv in styles)
+            {
+                var pill = new NeonPill(sv[1]) { Selected = sv[0] == Widget.TaskbarStyle, Tag2 = sv[0], Margin = new Padding(0, 0, Theme.Px(6), 0) };
+                pill.Click += (s, e) =>
+                {
+                    string v = (string)((NeonPill)s).Tag2;
+                    Settings.Set("widget_style", v);
+                    foreach (Control c in styleBox.Controls) { var np = c as NeonPill; if (np != null) { np.Selected = (string)np.Tag2 == v; np.Invalidate(); } }
+                    AppActions.Run(AppActions.RedrawWidget);
+                };
+                styleBox.Controls.Add(pill);
+            }
+            styleBox.AutoSize = false;
+            styleBox.Size = styleBox.PreferredSize;
+            st.Controls.Add(new SettingRow(L.T("Вид на панели задач"), L.T("Значки устройств, только цифра, кольцо или батарейка"), styleBox, w));
+            st.Controls.Add(new SettingRow(L.T("Только самое разряженное"), L.T("На панели задач остаётся одно устройство — то, которое пора заряжать первым"),
+                                           BoolToggle("widget_lowest", false, () => AppActions.Run(AppActions.RedrawWidget)), w));
             var reset = new NeonButton(L.T("Вернуть"), NeonButton.Kind.Normal) { Width = Theme.Px(120) };
             reset.Click += (s, e) => AppActions.Run(AppActions.ResetPosition);
             st.Controls.Add(new SettingRow(L.T("Положение на панели задач"), L.T("Плашку можно перетащить мышкой; эта кнопка вернёт её к стрелке трея"), reset, w));
