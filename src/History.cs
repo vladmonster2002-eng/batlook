@@ -114,6 +114,38 @@ namespace BatLook
         }
 
 
+        // Drain rate in %/hour of USE since the last charge (the method of HaloBattery, MIT):
+        // only time while the device is on and on battery counts (a gap between records adds at most 10 minutes),
+        // the series restarts after charging or a rise of 3+ points, and the rate is a least-squares line.
+        // No answer (-1) until there are 30 minutes of use and a drop of 3+ points.
+        public static double UseRate(List<HistPoint> pts)
+        {
+            if (pts == null || pts.Count < 3) return -1;
+            var t = new List<double>(); var v = new List<double>();
+            double used = 0;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var p = pts[i];
+                if (p.Charging) { t.Clear(); v.Clear(); used = 0; continue; }
+                if (t.Count > 0)
+                {
+                    var prev = pts[i - 1];
+                    if (p.Pct >= v[v.Count - 1] + 3) { t.Clear(); v.Clear(); used = 0; }
+                    else used += Math.Min(600, Math.Max(0, (p.T - prev.T).TotalSeconds));
+                }
+                t.Add(used); v.Add(p.Pct);
+            }
+            if (t.Count < 3 || used < 1800 || v[0] - v[v.Count - 1] < 3) return -1;
+            double mt = 0, mv = 0;
+            for (int i = 0; i < t.Count; i++) { mt += t[i]; mv += v[i]; }
+            mt /= t.Count; mv /= t.Count;
+            double num = 0, den = 0;
+            for (int i = 0; i < t.Count; i++) { num += (t[i] - mt) * (v[i] - mv); den += (t[i] - mt) * (t[i] - mt); }
+            if (den <= 0) return -1;
+            double perSecond = -num / den;
+            return perSecond > 0 ? perSecond * 3600 : -1;
+        }
+
         public static string FormatHours(double h)
         {
             if (h < 1) return (int)Math.Round(h * 60) + L.T(" мин");

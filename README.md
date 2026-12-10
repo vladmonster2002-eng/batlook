@@ -85,6 +85,21 @@ Many inexpensive wireless mice of different brands are built on the same two pla
 
 Not every model has been tested — please use "Report how it works…" on the device tile.
 
+### More budget mice and keyboards (from HaloBattery, MIT)
+
+- **Xenta / BK3633 receivers** (`1D57`): besides the X11 — Attack Shark X3 Max, R1 / X6 (the level comes in tens, shown as "~"), Inphic In9 Pro, Delux M900 Pro. While charging these keep the level from before the cable, as their vendor apps do.
+- **DriverCore receivers** (`373E`): Attack Shark R5 Ultra, Arbiter Studio Akitsu — one read-only feature request.
+- **Attack Shark X66** keyboard (`0C45:FEFE`) — one read-only request on its receiver.
+- **CompX**: known names for Attack Shark R11 Ultra, IO Aurora, LAMZU Thorn, Kysona M600, ATK VXE R1 SE+.
+
+### How readings are handled
+
+- An impossible value (above 100%, a voltage that can't be a battery) is never shown — no icon is better than a wrong 0%.
+- Logitech devices are read every 10 minutes (retry after 30 s when asleep) and also announce battery changes by themselves; frequent requests would keep a mouse from sleeping.
+- When you come back to the computer after 2+ idle minutes, all devices are asked right away (a sleeping mouse wakes up when moved).
+- "~" before the level: the device reports only rough steps (10% or more). "No fresh data since …" on a tile: no fresh reading for much longer than usual.
+- "Lasts about": the drain rate per **hour of use** since the last charge (a least-squares line, from 30 minutes of use and a 3-point drop).
+
 ### Bluetooth
 
 Picked up automatically: the level comes from the same source as Windows "Settings → Bluetooth" (device property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, connection `{83DA6326-97A6-4088-9453-A1923F573B29} 15`). Polled every 30 seconds; the icon is guessed from the name.

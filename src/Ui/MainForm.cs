@@ -541,7 +541,15 @@ namespace BatLook
                 statNow.Note = cur.Charging ? L.T("заряжается") : L.T("записано ") + cur.T.ToString("HH:mm");
             }
             else { statNow.Value = "—"; statNow.Note = ""; }
-            if (hours >= 1 && drop > 0)
+            double useRate = History.UseRate(History.RemoveSpikes(all));   // since the last charge, hours of use only
+            if (useRate > 0)
+            {
+                statRate.Value = useRate.ToString("0.0") + L.T("% / ч");
+                statRate.Note = L.T("за час работы, после последней зарядки");
+                statLeft.Value = pts.Count > 0 && !pts[pts.Count - 1].Charging ? History.FormatHours(pts[pts.Count - 1].Pct / useRate) : "—";
+                statLeft.Note = L.T("работы при таком расходе");
+            }
+            else if (hours >= 1 && drop > 0)
             {
                 double rate = drop / hours;
                 statRate.Value = rate.ToString("0.0") + L.T("% / ч");
@@ -696,7 +704,7 @@ namespace BatLook
             var gh = new NeonButton(L.T("Открыть"), NeonButton.Kind.Normal) { Width = Theme.Px(150), Glyph = "" };
             gh.Click += (s, e) => { try { Process.Start("https://github.com/vladmonster2002-eng/batlook"); } catch { } };
             st.Controls.Add(new SettingRow(L.T("Репозиторий на GitHub"), L.T("Исходный код, профили устройств, сообщить о проблеме"), gh, w));
-            st.Controls.Add(new SettingRow(L.T("Спасибо"), L.T("Протоколы устройств — по открытым описаниям HeadsetControl, cloud3s-web-control, Solaar и OpenRazer (только факты о протоколах, без чужого кода)."), null, w));
+            st.Controls.Add(new SettingRow(L.T("Спасибо"), L.T("Протоколы устройств — по открытым описаниям HaloBattery (MIT), HeadsetControl, cloud3s-web-control, Solaar и OpenRazer. Подробности — в THIRD_PARTY_NOTICES.md."), null, w));
             st.Controls.Add(SectionTitle(L.T("Удаление")));
             var un = new NeonButton(L.T("Удалить BatLook"), NeonButton.Kind.Danger) { Width = Theme.Px(170) };
             un.Click += (s, e) => AppActions.Run(AppActions.Uninstall);

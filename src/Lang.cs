@@ -46,6 +46,10 @@ namespace BatLook
 
         static readonly Dictionary<string, string> En = new Dictionary<string, string>
         {
+            {"Давно не обновлялось · ", "No fresh data since "},
+            {" · примерно", " · approximate"},
+            {"за час работы, после последней зарядки", "per hour of use, since the last charge"},
+            {"работы при таком расходе", "of use at this rate"},
             {"Устройство долго сообщает один и тот же процент — похоже, его датчик заряда «застрял»", "The device has been reporting the same level for a long time — its battery gauge seems to be stuck"},
             {"Оценка: устройство «застряло» на 100%", "Estimate: the device is stuck at 100%"},
             {"Оценивать «застрявший» заряд", "Estimate a “stuck” level"},
@@ -249,7 +253,7 @@ namespace BatLook
             {"Репозиторий на GitHub", "GitHub repository"},
             {"Исходный код, профили устройств, сообщить о проблеме", "Source code, device profiles, report a problem"},
             {"Спасибо", "Thanks"},
-            {"Протоколы устройств — по открытым описаниям HeadsetControl, cloud3s-web-control, Solaar и OpenRazer (только факты о протоколах, без чужого кода).", "Device protocols are based on public descriptions from HeadsetControl, cloud3s-web-control, Solaar and OpenRazer (protocol facts only, no code copied)."},
+            {"Протоколы устройств — по открытым описаниям HaloBattery (MIT), HeadsetControl, cloud3s-web-control, Solaar и OpenRazer. Подробности — в THIRD_PARTY_NOTICES.md.", "Device protocols are based on public descriptions from HaloBattery (MIT), HeadsetControl, cloud3s-web-control, Solaar and OpenRazer. Details: THIRD_PARTY_NOTICES.md."},
             {"Удаление", "Uninstall"},
             {"Удалить BatLook", "Uninstall BatLook"},
             {"Удалить программу", "Remove the program"},
@@ -374,6 +378,10 @@ namespace BatLook
 
         static readonly Dictionary<string, string> Uk = new Dictionary<string, string>
         {
+            {"Давно не обновлялось · ", "Давно не оновлювалося · "},
+            {" · примерно", " · приблизно"},
+            {"за час работы, после последней зарядки", "за годину роботи, після останньої зарядки"},
+            {"работы при таком расходе", "роботи за такої витрати"},
             {"Устройство долго сообщает один и тот же процент — похоже, его датчик заряда «застрял»", "Пристрій довго повідомляє той самий відсоток — схоже, його датчик заряду «застряг»"},
             {"Оценка: устройство «застряло» на 100%", "Оцінка: пристрій «застряг» на 100%"},
             {"Оценивать «застрявший» заряд", "Оцінювати «застряглий» заряд"},
@@ -577,7 +585,7 @@ namespace BatLook
             {"Репозиторий на GitHub", "Репозиторій на GitHub"},
             {"Исходный код, профили устройств, сообщить о проблеме", "Вихідний код, профілі пристроїв, повідомити про проблему"},
             {"Спасибо", "Дякуємо"},
-            {"Протоколы устройств — по открытым описаниям HeadsetControl, cloud3s-web-control, Solaar и OpenRazer (только факты о протоколах, без чужого кода).", "Протоколи пристроїв — за відкритими описами HeadsetControl, cloud3s-web-control, Solaar і OpenRazer (лише факти про протоколи, без чужого коду)."},
+            {"Протоколы устройств — по открытым описаниям HaloBattery (MIT), HeadsetControl, cloud3s-web-control, Solaar и OpenRazer. Подробности — в THIRD_PARTY_NOTICES.md.", "Протоколи пристроїв — за відкритими описами HaloBattery (MIT), HeadsetControl, cloud3s-web-control, Solaar і OpenRazer. Подробиці — у THIRD_PARTY_NOTICES.md."},
             {"Удаление", "Видалення"},
             {"Удалить BatLook", "Видалити BatLook"},
             {"Удалить программу", "Видалити програму"},

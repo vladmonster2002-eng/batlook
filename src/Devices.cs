@@ -44,7 +44,9 @@ namespace BatLook
         public readonly List<string> RawLog = new List<string>();
         public readonly List<string> Issues = new List<string>();
         public string RawLast = "", RawLine = "";
-        public bool Estimated;   // the device is stuck at 100%: Percent is BatLook's estimate (shown with "≈")
+        public bool Estimated;
+        public bool Coarse;      // the device reports only rough levels (steps of 10% or more): shown with "~"
+        public readonly List<int> SeenLevels = new List<int>();   // the device is stuck at 100%: Percent is BatLook's estimate (shown with "≈")
         public int RawRepeat;
 
         // shown on the widget only once we have ever heard from it
@@ -60,6 +62,89 @@ namespace BatLook
 
         static void Fire() { var c = Changed; if (c != null) c(); }
         public static void Notify() { Fire(); }
+
+        // ---- wake-up: when the user comes back to the computer, devices are asked right away
+        static readonly object wakeLock = new object();
+        static int wakeGen;
+
+        // waits up to ms; true when woken by Wake() (the user is back) rather than by the timeout
+        public static bool WaitWake(int ms)
+        {
+            lock (wakeLock)
+            {
+                int g = wakeGen;
+                DateTime end = DateTime.Now.AddMilliseconds(ms);
+                while (g == wakeGen)
+                {
+                    int left = (int)(end - DateTime.Now).TotalMilliseconds;
+                    if (left <= 0) return false;
+                    Monitor.Wait(wakeLock, left);
+                }
+                return true;
+            }
+        }
+
+        public static void Wake()
+        {
+            lock (wakeLock) { wakeGen++; Monitor.PulseAll(wakeLock); }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+        // a sleeping wireless mouse wakes up when it is moved: after 2+ idle minutes, new input asks all devices again
+        static void InputMonitor()
+        {
+            bool idle = false;
+            while (true)
+            {
+                try
+                {
+                    var li = new LASTINPUTINFO { cbSize = 8 };
+                    if (GetLastInputInfo(ref li))
+                    {
+                        uint idleMs = unchecked((uint)Environment.TickCount - li.dwTime);
+                        if (idleMs >= 120000) idle = true;
+                        else if (idle && idleMs < 3000) { idle = false; Wake(); }
+                    }
+                }
+                catch { }
+                Thread.Sleep(2000);
+            }
+        }
+
+        // rough levels: once three different readings were all multiples of 10, the device is "coarse"
+        public static void Observe(DeviceState d)
+        {
+            if (d.Charging || d.Percent < 0 || d.Estimated) return;
+            lock (d.SeenLevels)
+            {
+                if (d.SeenLevels.Contains(d.Percent)) return;
+                d.SeenLevels.Add(d.Percent);
+                if (d.SeenLevels.Count > 12) d.SeenLevels.RemoveAt(0);
+                bool tens = d.SeenLevels.TrueForAll(v => v % 10 == 0);
+                d.Coarse = tens && d.SeenLevels.Count >= 3;
+            }
+        }
+
+        // "≈" = BatLook's estimate, "~" = the device reports only rough levels
+        public static string Mark(DeviceState d)
+        {
+            return d.Estimated ? "≈" : d.Coarse && !d.Charging ? "~" : "";
+        }
+
+        // no fresh reading for much longer than the device's usual rhythm
+        public static bool IsStale(DeviceState d)
+        {
+            if (!d.Connected || d.Percent < 0 || d.LastUpdate.Year < 2000) return false;
+            double limit;
+            if (d.P.Protocol == "request") limit = d.P.PollSeconds * 3 + 30;
+            else if (d.P.Protocol == "logitech") limit = 25 * 60;
+            else if (Vendors.IsBuiltIn(d.P.Protocol)) limit = 5 * 60;
+            else return false;   // push devices may only speak on changes; Bluetooth is Windows' value
+            return (DateTime.Now - d.LastUpdate).TotalSeconds > limit;
+        }
 
         // keeps the last 80 raw messages of a device for diagnostic reports (repeats are counted, not stored)
         public static void LogRaw(DeviceState d, byte[] buf, int n, int kind)
@@ -221,6 +306,7 @@ namespace BatLook
             var bt = new Thread(BluetoothLoop); bt.IsBackground = true; bt.Start();
             Vendors.Start();
             Health.Start();
+            var im = new Thread(InputMonitor) { IsBackground = true }; im.Start();
             Telemetry.Start();
         }
 
@@ -391,7 +477,7 @@ namespace BatLook
             if (kind == 1)
             {
                 if (p.ChargingByte >= 0 && p.ChargingMatch == null) SetCharging(d, chg, chgRaw);
-                if (AcceptPercent(d, pct)) { d.Percent = Estimate.Adjust(d, LimitChargeRise(d, pct)); d.Raw = raw; d.LastUpdate = DateTime.Now; }
+                if (AcceptPercent(d, pct)) { d.Percent = Estimate.Adjust(d, LimitChargeRise(d, pct)); d.Raw = raw; d.LastUpdate = DateTime.Now; Observe(d); }
                 d.Connected = true;
                 Calibration.Observe(d);
                 Fire();
@@ -552,7 +638,9 @@ namespace BatLook
                     SendRequest(p, path, req, outLen, featLen);
                     Thread.Sleep(300);
                 }
-                for (int i = 0; i < p.PollSeconds * 10 && alive[0]; i++) Thread.Sleep(100);
+                DateTime until = DateTime.Now.AddSeconds(p.PollSeconds);
+                while (alive[0] && DateTime.Now < until)
+                    if (WaitWake(1000)) break;   // the user is back: ask right away
                 // no answers for a while -> device switched off
                 if (d.Connected && (DateTime.Now - d.LastUpdate).TotalSeconds > p.PollSeconds * 2.5 + 5)
                 {

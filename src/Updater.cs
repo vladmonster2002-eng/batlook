@@ -23,7 +23,7 @@ namespace BatLook
     // C# compiler that ships with Windows, swaps the exe and restarts.
     static class Updater
     {
-        public const string Current = "2.8.3";
+        public const string Current = "2.8.4";
         const string Repo = "vladmonster2002-eng/batlook";
         const string RawMain = "https://raw.githubusercontent.com/" + Repo + "/main/";
         static volatile string latestSha;   // commit the last check saw; files are downloaded from exactly this commit

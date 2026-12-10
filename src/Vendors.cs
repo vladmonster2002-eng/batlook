@@ -26,12 +26,15 @@ namespace BatLook
             var t2 = new Thread(Razer.Loop) { IsBackground = true }; t2.Start();
             var t3 = new Thread(Xenta.Loop) { IsBackground = true }; t3.Start();
             var t4 = new Thread(Compx.Loop) { IsBackground = true }; t4.Start();
+            var t5 = new Thread(DriverCore.Loop) { IsBackground = true }; t5.Start();
+            var t6 = new Thread(SonixX66.Loop) { IsBackground = true }; t6.Start();
         }
 
         // devices found by the built-in drivers (no profile, no calibration)
         public static bool IsBuiltIn(string protocol)
         {
-            return protocol == "logitech" || protocol == "razer" || protocol == "xenta" || protocol == "compx";
+            return protocol == "logitech" || protocol == "razer" || protocol == "xenta" || protocol == "compx" ||
+                   protocol == "drivercore" || protocol == "sonix";
         }
 
         public static string Label(string protocol)
@@ -43,6 +46,8 @@ namespace BatLook
                 case "razer": return " · Razer";
                 case "xenta": return " · Xenta";
                 case "compx": return " · CompX";
+                case "drivercore": return " · DriverCore";
+                case "sonix": return " · Sonix";
                 default: return "";
             }
         }
@@ -56,15 +61,19 @@ namespace BatLook
         // create the device on its first successful reading, then just update it
         public static void Report(string id, string name, string type, string source, int pct, bool charging)
         {
+            if (pct < 0 || pct > 100) return;   // an impossible value is never shown: a wrong 0% is worse than none
             var d = Devices.Dynamic(id, () => new Profile { Id = id, Name = name, Type = type, Protocol = source, Source = source });
-            bool changed = d.Percent != pct || d.Charging != charging || !d.Connected;
-            if (!d.Charging && charging) { d.ChargeBasePct = d.Percent; d.ChargeBaseTime = DateTime.Now; }
+            if (!d.Charging && charging) { d.ChargeBasePct = d.Connected ? d.Percent : -1; d.ChargeBaseTime = DateTime.Now; }
             if (d.Charging && !charging) d.UnplugAt = DateTime.Now;
-            d.Percent = Math.Max(0, Math.Min(100, pct));
+            // on the cable some mice report a few points less than before it was plugged in: never show a drop while charging
+            if (charging && d.ChargeBasePct > pct) pct = d.ChargeBasePct;
+            bool changed = d.Percent != pct || d.Charging != charging || !d.Connected;
+            d.Percent = pct;
             d.Raw = d.Percent;
             d.Charging = charging;
             d.Connected = true;
             d.LastUpdate = DateTime.Now;
+            Devices.Observe(d);
             if (changed) Devices.Notify();
         }
 
@@ -97,6 +106,8 @@ namespace BatLook
             readonly List<byte[]> inbox = new List<byte[]>();
             SafeFileHandle read;
 
+            public Action<Link, byte[]> OnEvent;
+
             public bool Open()
             {
                 read = Native.CreateFile(Path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
@@ -115,6 +126,14 @@ namespace BatLook
                         int n;
                         if (!Native.ReadFile(read, buf, buf.Length, out n, IntPtr.Zero)) break;
                         if (n < 7 || buf[0] != 0x11) continue;
+                        if ((buf[3] & 0x0F) == 0 && buf[2] != 0xFF)
+                        {
+                            // a notification the device sent by itself (software id 0), e.g. "battery changed"
+                            var ev = new byte[n]; Array.Copy(buf, ev, n);
+                            var h = OnEvent;
+                            if (h != null) try { h(this, ev); } catch { }
+                            continue;
+                        }
                         if ((buf[3] & 0x0F) != SwId && !(buf[2] == 0xFF && (buf[4] & 0x0F) == SwId)) continue;
                         var copy = new byte[n]; Array.Copy(buf, copy, n);
                         lock (sync) { inbox.Add(copy); Monitor.PulseAll(sync); }
@@ -170,7 +189,13 @@ namespace BatLook
             public int BatFeature;      // 0x1004 / 0x1000 / 0x1001
             public byte BatIndex;
             public int Fails;
+            public DateTime NextPoll;
         }
+
+        // Battery is read rarely (every 10 minutes): the devices also announce changes by themselves,
+        // and frequent requests keep a mouse from sleeping (advice from LGS Tray Battery / Solaar).
+        const int PollMinutes = 10;
+        const int RetrySeconds = 30;
 
         static readonly Dictionary<string, Link> links = new Dictionary<string, Link>();
         static readonly List<Dev> devs = new List<Dev>();
@@ -219,8 +244,16 @@ namespace BatLook
         static bool ReadBattery(Dev d, out int pct, out bool charging)
         {
             pct = -1; charging = false;
-            var r = d.L.Call(d.Index, d.BatIndex, d.BatFeature == 0x1004 ? (byte)1 : (byte)0, null, 800);
+            var r = d.L.Call(d.Index, d.BatIndex, d.BatFeature == 0x1004 ? (byte)1 : (byte)0, null, 2000);   // a dozing radio needs up to ~0.5 s
             if (r == null) return false;
+            return Parse(d, r, out pct, out charging);
+        }
+
+        // the reply to a battery request and the device's own battery notification have the same layout
+        static bool Parse(Dev d, byte[] r, out int pct, out bool charging)
+        {
+            pct = -1; charging = false;
+            if (r.Length < 7) return false;
             if (d.BatFeature == 0x1004)
             {
                 // state of charge %, level flags (1 critical, 2 low, 4 good, 8 full), charging status
@@ -243,10 +276,29 @@ namespace BatLook
             {
                 // voltage in mV (big endian) + flags (bit 7 = on charger)
                 int mv = (r[4] << 8) | r[5];
+                if (mv < 3000 || mv > 4500) return false;   // not a battery reading (device off / bad frame)
                 pct = FromVoltage(mv);
                 charging = (r[6] & 0x80) != 0;
+                if (charging)
+                {
+                    // on the charger the voltage is inflated: keep the level from before the cable (as Solaar and HaloBattery do)
+                    var s = Devices.Find(d.Id);
+                    if (s != null && s.Percent >= 0) pct = s.Charging && s.ChargeBasePct >= 0 ? s.ChargeBasePct : s.Percent;
+                }
             }
-            return true;
+            return pct >= 0 && pct <= 100;
+        }
+
+        static void OnEvent(Link l, byte[] ev)
+        {
+            Dev d;
+            lock (devs) d = devs.Find(x => x.L == l && x.Index == ev[1] && x.BatIndex == ev[2]);
+            if (d == null) return;
+            int pct; bool chg;
+            if (!Parse(d, ev, out pct, out chg)) return;
+            d.Fails = 0;
+            d.NextPoll = DateTime.Now.AddMinutes(PollMinutes);
+            Vendors.Report(d.Id, d.Name, d.Type, "logitech", pct, chg);
         }
 
         // typical Li-ion discharge curve: millivolts -> percent
@@ -293,26 +345,36 @@ namespace BatLook
                 {
                     if (DateTime.Now >= nextScan)
                     {
-                        nextScan = DateTime.Now.AddSeconds(60);
+                        nextScan = DateTime.Now.AddMinutes(2);
                         Scan();
                     }
-                    foreach (var d in devs.ToArray())
+                    Dev[] all;
+                    lock (devs) all = devs.ToArray();
+                    foreach (var d in all)
                     {
+                        if (DateTime.Now < d.NextPoll && d.L.Alive) continue;
                         int pct; bool chg;
                         if (d.L.Alive && ReadBattery(d, out pct, out chg))
                         {
                             d.Fails = 0;
+                            d.NextPoll = DateTime.Now.AddMinutes(PollMinutes);
                             Vendors.Report(d.Id, d.Name, d.Type, "logitech", pct, chg);
                         }
-                        else if (++d.Fails >= 2 || !d.L.Alive)
+                        else if (++d.Fails >= 3 || !d.L.Alive)
                         {
                             Vendors.Lost(d.Id);
-                            devs.Remove(d);   // found again by the next scan when it wakes up
+                            lock (devs) devs.Remove(d);   // found again by the next scan when it wakes up
                         }
+                        else d.NextPoll = DateTime.Now.AddSeconds(RetrySeconds);
                     }
                 }
                 catch (Exception ex) { Dbg.Log("logitech: " + ex.Message); }
-                Thread.Sleep(30000);
+                if (Devices.WaitWake(15000))
+                {
+                    // the user is back at the computer: read everything now
+                    lock (devs) foreach (var d in devs) d.NextPoll = DateTime.MinValue;
+                    nextScan = DateTime.MinValue;
+                }
             }
         }
 
@@ -325,7 +387,7 @@ namespace BatLook
                 Link l;
                 if (!links.TryGetValue(h.Path, out l))
                 {
-                    l = new Link { Path = h.Path, OutLen = h.OutLen };
+                    l = new Link { Path = h.Path, OutLen = h.OutLen, OnEvent = OnEvent };
                     if (!l.Open()) continue;
                     links[h.Path] = l;
                     Dbg.Log("logitech: HID++ channel " + h.Pid.ToString("X4") + " " + h.Product);
@@ -333,12 +395,15 @@ namespace BatLook
                 // 0xFF = the device itself (cable / Bluetooth), 1..6 = devices paired to a receiver
                 foreach (byte idx in new byte[] { 0xFF, 1, 2, 3, 4, 5, 6 })
                 {
-                    if (devs.Exists(x => x.L == l && x.Index == idx)) continue;
+                    bool have;
+                    lock (devs) have = devs.Exists(x => x.L == l && x.Index == idx);
+                    if (have) continue;
                     var d = Probe(l, idx);
                     if (d == null) continue;
-                    if (devs.Exists(x => x.Id == d.Id)) continue;   // same device seen through another channel
+                    lock (devs) have = devs.Exists(x => x.Id == d.Id);
+                    if (have) continue;   // same device seen through another channel
                     Dbg.Log("logitech: found " + d.Name + " (" + d.Type + ") index " + idx.ToString("X2") + " battery feature " + d.BatFeature.ToString("X4"));
-                    devs.Add(d);
+                    lock (devs) devs.Add(d);
                 }
             }
         }
@@ -551,17 +616,20 @@ namespace BatLook
                         if (!done.Contains(id)) Vendors.Lost(id);   // asleep, switched off or unplugged
                 }
                 catch (Exception ex) { Dbg.Log("razer: " + ex.Message); }
-                Thread.Sleep(60000);
+                Devices.WaitWake(60000);
             }
         }
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Xenta / Beken BK3633 mice (VID 1D57) — Attack Shark X11 and other models on the same platform.
-    // The dongle sends 5-byte event reports by itself on usage page 000A: [03] [model id] [event] [p1] [p2].
-    // Event 40/41 = battery: p1 = state (1 on battery, 2 fully charged, 3 charging), p2 = percent.
-    // Listen-only: nothing is ever sent. Model 55 (X11) is handled by its own profile in devices.ini.
-    // Facts: attack-shark-x11-driver docs (github.com/HarukaYamamoto0/attack-shark-x11-driver).
+    // Xenta / Beken BK3633 receivers (VID 1D57) — Attack Shark X11 / X3 Max / R1 / X6, Inphic, Delux.
+    // The dongle sends 5-byte event reports by itself on usage page 000A: [03] [model] [40] [state] [level].
+    //   state 01 = on battery, 02 = fully charged (shows 100%), 03 = charging (the level stays as it was)
+    // Model shapes (decoded and confirmed on hardware by the HaloBattery project, MIT — see THIRD_PARTY_NOTICES.md):
+    //   55 = Attack Shark X11 (handled by its devices.ini profile), 4E = X3 Max (there 02 means "charging"),
+    //   10 = R1 / X6 generation: the level byte counts tens (0a = 100%),
+    //   95 / 90 / 93 / 99 = Inphic In9 Pro (receiver FA65), 3F = Delux M900 Pro (FA65).
+    // Listen-only: nothing is ever sent.
     // ---------------------------------------------------------------------------------------------
     static class Xenta
     {
@@ -570,6 +638,10 @@ namespace BatLook
         static readonly Dictionary<int, string> Models = new Dictionary<int, string>
         {
             { 0x55, "Attack Shark X11" },
+            { 0x4E, "Attack Shark X3 Max" },
+            { 0x10, "Attack Shark R1 / X6" },
+            { 0x95, "Inphic In9 Pro" }, { 0x90, "Inphic In9 Pro" }, { 0x93, "Inphic In9 Pro" }, { 0x99, "Inphic In9 Pro" },
+            { 0x3F, "Delux M900 Pro" },
         };
 
         static readonly Dictionary<string, bool> listening = new Dictionary<string, bool>();
@@ -595,9 +667,27 @@ namespace BatLook
                             if ((DateTime.Now - lastSeen[id]).TotalMinutes > 3) { Vendors.Lost(id); lastSeen.Remove(id); }
                 }
                 catch (Exception ex) { Dbg.Log("xenta: " + ex.Message); }
-                Thread.Sleep(15000);
+                Devices.WaitWake(15000);
             }
         }
+
+        // level and charging from one event, or false when it is not a battery event
+        public static bool Parse(byte[] buf, int n, out int model, out int level, out bool charging)
+        {
+            model = -1; level = -1; charging = false;
+            if (n < 5 || buf[0] != 0x03 || (buf[2] != 0x40 && buf[2] != 0x41)) return false;
+            model = buf[1];
+            int st = buf[3], v = buf[4];
+            if (st < 1 || st > 3) return false;
+            if (model == 0x10) { if (v > 10) return false; v *= 10; }        // R1 / X6: tens
+            else if (v > 100) return false;
+            if (st == 1) level = v;
+            else if (st == 2 && model != 0x4E) { charging = true; level = 100; }
+            else { charging = true; level = -1; }   // charging: the level from before the cable stays (as in the vendor apps)
+            return true;
+        }
+
+        static readonly Dictionary<string, int> lastLevel = new Dictionary<string, int>();
 
         static void Listen(HidInfo h)
         {
@@ -611,21 +701,23 @@ namespace BatLook
                     {
                         int n;
                         if (!Native.ReadFile(rh, buf, 5, out n, IntPtr.Zero)) break;
-                        if (n < 5 || buf[0] != 0x03 || (buf[2] != 0x40 && buf[2] != 0x41)) continue;
-                        int model = buf[1];
+                        int model, level; bool chg;
+                        if (!Parse(buf, n, out model, out level, out chg)) continue;
                         if (model == 0x55) continue;                  // X11: its own profile
-                        if (buf[3] < 1 || buf[3] > 3 || buf[4] > 100) continue;
                         string name;
                         if (!Models.TryGetValue(model, out name)) name = L.T("Беспроводная мышь") + " (Xenta " + model.ToString("X2") + ")";
                         string id = "xenta-" + model.ToString("x2");
-                        bool chg = buf[3] == 2 || buf[3] == 3;
-                        int pct = buf[3] == 2 ? 100 : buf[4];
+                        lock (lastLevel)
+                        {
+                            if (level >= 0) lastLevel[id] = level;
+                            else if (!lastLevel.TryGetValue(id, out level)) continue;   // charging, level not known yet
+                        }
                         lock (lastSeen)
                         {
-                            if (!lastSeen.ContainsKey(id)) Dbg.Log("xenta: model " + model.ToString("X2") + " on " + h.Pid.ToString("X4") + ": " + pct + "%");
+                            if (!lastSeen.ContainsKey(id)) Dbg.Log("xenta: model " + model.ToString("X2") + " on " + h.Pid.ToString("X4") + ": " + level + "%");
                             lastSeen[id] = DateTime.Now;
                         }
-                        Vendors.Report(id, name, "mouse", "xenta", pct, chg);
+                        Vendors.Report(id, name, "mouse", "xenta", level, chg);
                     }
                 }
             }
@@ -727,13 +819,33 @@ namespace BatLook
             return p.Length == 0 || Regex.IsMatch(p, "receiver|dongle|2\\.4g|wireless device|usb device", RegexOptions.IgnoreCase);
         }
 
+        // receivers whose model is known (confirmed on hardware by HaloBattery, MIT); wired and wireless ids share a name
+        static readonly Dictionary<int, string> Known = new Dictionary<int, string>
+        {
+            { 0x3554FB44, "Attack Shark R11 Ultra" },
+            { 0x3554FB08, "IO Aurora" }, { 0x3554FB09, "IO Aurora" },
+            { 0x3554F510, "LAMZU Thorn" },
+            { 0x3554F57C, "Kysona M600" }, { 0x3554F57D, "Kysona M600" },
+            { 0x3554F58F, "ATK VXE R1 SE+" }, { 0x373B1085, "ATK VXE R1 SE+" },
+        };
+
+        static string KnownName(HidInfo h)
+        {
+            string n;
+            return Known.TryGetValue((h.Vid << 16) | h.Pid, out n) ? n : null;
+        }
+
         static string NameOf(HidInfo h)
         {
+            string k = KnownName(h);
+            if (k != null) return k;
             return Generic(h) ? L.T("Беспроводная мышь") + " (" + h.Vid.ToString("X4") + ":" + h.Pid.ToString("X4") + ")" : h.Product.Trim();
         }
 
         static string IdOf(HidInfo h)
         {
+            string k = KnownName(h);
+            if (k != null) return "compx-" + Vendors.Slug(k);
             return "compx-" + (Generic(h) ? h.Vid.ToString("x4") + "-" + h.Pid.ToString("x4") : Vendors.Slug(h.Product));
         }
 
@@ -760,22 +872,202 @@ namespace BatLook
                         string name = NameOf(l.H);
                         string id = IdOf(l.H);
                         if (done.Contains(id)) continue;
-                        var st = l.Call(0x03, 600);
-                        var pw = l.Call(0x04, 600);
+                        // only the power query (04), as in the hardware-confirmed implementations
+                        var pw = l.Call(0x04, 800);
                         if (pw == null || pw[6] > 100)
                         {
                             Vendors.Lost(id);
-                            if (st == null && pw == null) { links.Remove(l.H.Path); ignore[l.H.Path] = DateTime.Now.AddMinutes(10); }   // silent: asleep or not this protocol
+                            if (pw == null && Devices.Find(id) == null) { links.Remove(l.H.Path); ignore[l.H.Path] = DateTime.Now.AddMinutes(10); }   // never answered: not this protocol
                             continue;
                         }
-                        if (st != null && st[6] == 0) { Vendors.Lost(id); done.Add(id); continue; }   // dongle without the mouse
                         done.Add(id);
                         if (Devices.Find(id) == null) Dbg.Log("compx: " + name + " " + l.H.Vid.ToString("X4") + ":" + l.H.Pid.ToString("X4") + " " + pw[6] + "%");
-                        Vendors.Report(id, name, "mouse", "compx", pw[6], pw[7] == 1);
+                        Vendors.Report(id, name, "mouse", "compx", pw[6], pw[7] != 0);
                     }
                 }
                 catch (Exception ex) { Dbg.Log("compx: " + ex.Message); }
-                Thread.Sleep(30000);
+                Devices.WaitWake(30000);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // "DriverCore" receivers (VID 373E): Attack Shark R5 Ultra, Arbiter Studio Akitsu.
+    // 65-byte feature report 0: request bytes [3]=02 [4]=02 [6]=83 (read battery), then a feature read of report 0.
+    // Reply: [1] status A1/A2 = answered, A0 = mouse asleep; [4]=02 [6]=83; [7]/[8] = charging flag and level
+    // (their order differs between models: the byte that is 0/1 is the flag). Read-only.
+    // Facts: HaloBattery (MIT) attackshark_r5 / arbiter providers, from the vendor's WebHID driver.
+    // ---------------------------------------------------------------------------------------------
+    static class DriverCore
+    {
+        const ushort Vid = 0x373E;
+
+        static readonly Dictionary<int, string> Models = new Dictionary<int, string>
+        {
+            { 0x0047, "Attack Shark R5 Ultra" },
+            { 0x0009, "Arbiter Studio Akitsu" }, { 0x000A, "Arbiter Studio Akitsu" },
+            { 0x0038, "Arbiter Studio Akitsu 3950" }, { 0x0039, "Arbiter Studio Akitsu 3950" },
+            { 0x0066, "Arbiter Studio Akitsu Medium" }, { 0x0067, "Arbiter Studio Akitsu Medium" },
+        };
+
+        // level, charging; 0 = answered, 1 = asleep, -1 = no valid reply
+        static int Ask(string path, out int level, out bool charging)
+        {
+            level = -1; charging = false;
+            var h = Native.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h.IsInvalid) { h.Dispose(); h = Native.CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); }
+            using (h)
+            {
+                if (h.IsInvalid) return -1;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    var req = new byte[65];
+                    req[3] = 2; req[4] = 2; req[6] = 0x83;
+                    if (!Native.HidD_SetFeature(h, req, req.Length)) return -1;
+                    Thread.Sleep(50);
+                    var r = new byte[65];
+                    if (!Native.HidD_GetFeature(h, r, r.Length)) return -1;
+                    if (r[4] != 2 || r[6] != 0x83) continue;
+                    if (r[1] == 0xA0) return 1;
+                    if (r[1] != 0xA1 && r[1] != 0xA2) continue;
+                    int a = r[7], b = r[8];
+                    if ((a == 0 || a == 1) && b <= 100) { level = b; charging = a == 1; return 0; }
+                    if ((b == 0 || b == 1) && a <= 100) { level = a; charging = b == 1; return 0; }
+                }
+            }
+            return -1;
+        }
+
+        public static void Loop()
+        {
+            Thread.Sleep(4000);
+            var good = new Dictionary<int, string>();   // pid -> path of the collection that answered
+            var known = new List<string>();
+            while (true)
+            {
+                try
+                {
+                    var done = new List<string>();
+                    var byPid = new Dictionary<int, List<HidInfo>>();
+                    foreach (var h in Hid.Enumerate())
+                    {
+                        if (h.Vid != Vid || !Models.ContainsKey(h.Pid) || h.FeatLen != 65) continue;
+                        if (!byPid.ContainsKey(h.Pid)) byPid[h.Pid] = new List<HidInfo>();
+                        byPid[h.Pid].Add(h);
+                    }
+                    foreach (var kv in byPid)
+                    {
+                        string name = Models[kv.Key];
+                        string id = "drivercore-" + Vendors.Slug(name);
+                        if (done.Contains(id)) continue;
+                        var list = kv.Value;
+                        string remembered;
+                        if (good.TryGetValue(kv.Key, out remembered)) list.Sort((x, y) => (x.Path == remembered ? 0 : 1) - (y.Path == remembered ? 0 : 1));
+                        else list.Sort((x, y) => (y.UsagePage == 0xFF00 ? 1 : 0) - (x.UsagePage == 0xFF00 ? 1 : 0));
+                        int state = -1;
+                        foreach (var h in list)
+                        {
+                            int level; bool chg;
+                            state = Ask(h.Path, out level, out chg);
+                            if (state == 0)
+                            {
+                                good[kv.Key] = h.Path;
+                                done.Add(id);
+                                if (!known.Contains(id)) { known.Add(id); Dbg.Log("drivercore: " + name + " " + level + "%"); }
+                                Vendors.Report(id, name, "mouse", "drivercore", level, chg);
+                                break;
+                            }
+                            if (state == 1) break;
+                        }
+                        if (state != 0) Vendors.Lost(id);
+                    }
+                    foreach (var id in known) if (!done.Contains(id)) Vendors.Lost(id);
+                }
+                catch (Exception ex) { Dbg.Log("drivercore: " + ex.Message); }
+                Devices.WaitWake(60000);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Attack Shark X66 keyboard on its Sonix receiver (0C45:FEFE, product string "X66").
+    // 33-byte output report on usage page FF60 / usage 0061: [00] [20 01] [zeros] [byte sum];
+    // the answer repeats 20 01 00 and carries the level in the next byte. The keyboard answers in 2.4 GHz
+    // mode only, and the first request after it sleeps may only wake it. Charging is not reported.
+    // Facts: HaloBattery (MIT) attackshark_x66 provider, from the ajazz-ak980-v2-linux protocol notes.
+    // ---------------------------------------------------------------------------------------------
+    static class SonixX66
+    {
+        const ushort Vid = 0x0C45, Pid = 0xFEFE;
+        const string Id = "attackshark-x66", Name = "Attack Shark X66";
+
+        static int Ask(HidInfo info)
+        {
+            using (var h = Native.CreateFile(info.Path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            {
+                if (h.IsInvalid) return -1;
+                var req = new byte[Math.Max(33, info.OutLen)];
+                req[1] = 0x20; req[2] = 0x01;
+                int sum = 0;
+                for (int i = 0; i < 32; i++) sum += req[i];
+                req[32] = (byte)sum;
+                int written;
+                if (!Native.WriteFile(h, req, req.Length, out written, IntPtr.Zero) && !Native.HidD_SetOutputReport(h, req, req.Length)) return -1;
+                int level = -1;
+                var done = new ManualResetEvent(false);
+                var t = new Thread(() =>
+                {
+                    var buf = new byte[Math.Max(33, info.InLen)];
+                    try
+                    {
+                        for (int k = 0; k < 8 && level < 0; k++)
+                        {
+                            int n;
+                            if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
+                            for (int off = 0; off <= 1; off++)
+                                if (n >= off + 4 && buf[off] == 0x20 && buf[off + 1] == 0x01 && buf[off + 2] == 0x00 && buf[off + 3] <= 100) { level = buf[off + 3]; break; }
+                        }
+                    }
+                    catch { }
+                    done.Set();
+                }) { IsBackground = true };
+                t.Start();
+                done.WaitOne(2500);
+                try { Native.CancelIoEx(h, IntPtr.Zero); } catch { }
+                done.WaitOne(500);
+                return level;
+            }
+        }
+
+        public static void Loop()
+        {
+            Thread.Sleep(4500);
+            bool seen = false;
+            int misses = 0;
+            while (true)
+            {
+                try
+                {
+                    int level = -1;
+                    bool present = false;
+                    foreach (var h in Hid.Enumerate())
+                    {
+                        if (h.Vid != Vid || h.Pid != Pid || h.UsagePage != 0xFF60 || h.Usage != 0x0061) continue;
+                        if ((h.Product ?? "").IndexOf("X66", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        present = true;
+                        level = Ask(h);
+                        if (level >= 0) break;
+                    }
+                    if (level >= 0)
+                    {
+                        misses = 0;
+                        if (!seen) { seen = true; Dbg.Log("x66: " + level + "%"); }
+                        Vendors.Report(Id, Name, "keyboard", "sonix", level, false);
+                    }
+                    else if (!present || ++misses >= 3) Vendors.Lost(Id);   // the first silent poll may only have woken it
+                }
+                catch (Exception ex) { Dbg.Log("x66: " + ex.Message); }
+                Devices.WaitWake(60000);
             }
         }
     }
