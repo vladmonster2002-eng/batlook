@@ -692,10 +692,11 @@ namespace BatLook
             if (n >= p.PercentLength && Matches(p.Match, buf, n))
             {
                 if (p.OfflineByte >= 0 && buf[p.OfflineByte] == p.OfflineValue) { offline = true; return 1; }
-                raw = buf[p.PercentByte];
-                if (raw > Math.Max(p.MaxValue, p.CalibratedMax)) return 0;
+                raw = buf[p.PercentByte] & p.PercentMask;
+                if (raw > Math.Max(p.MaxValue, p.CalibratedMax) || raw < p.MinValue) return 0;
                 int max = p.CalibratedMax > 0 ? p.CalibratedMax : p.MaxValue;
-                pct = Math.Min(100, max == 100 ? raw : (int)Math.Round(raw * 100.0 / max));
+                if (p.MinValue > 0) pct = Math.Min(100, (int)Math.Round((raw - p.MinValue) * 100.0 / (max - p.MinValue)));
+                else pct = Math.Min(100, max == 100 ? raw : (int)Math.Round(raw * 100.0 / max));
                 if (p.ChargingByte >= 0 && p.ChargingMatch == null)
                 {
                     chgRaw = buf[p.ChargingByte];

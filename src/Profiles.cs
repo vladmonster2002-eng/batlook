@@ -40,6 +40,8 @@ namespace BatLook
         public int PercentByte = -1;
         public int ChargingByte = -1, ChargingMask = 0;
         public int MaxValue = 100;          // raw value that means 100%
+        public int MinValue = 0;            // raw value that means 0% (below it: not a reading)
+        public int PercentMask = 0xFF;      // bits of the percentage byte that hold the level (others may be flags)
         public int[] ChargingMatch = null;  // charging flag comes in a different report (null = same report)
         public int[] ChargingValues = null; // exact byte values meaning "charging" (instead of a bit mask)
         public int[] FullValues = null;     // charging byte values meaning "fully charged" (for calibration)
@@ -224,6 +226,8 @@ charging_mask = 02
                         case "charging_byte": cur.ChargingByte = int.Parse(val); break;
                         case "charging_mask": cur.ChargingMask = Hex(val); break;
                         case "max_value": cur.MaxValue = int.Parse(val); break;
+                        case "min_value": cur.MinValue = int.Parse(val); break;
+                        case "percent_mask": cur.PercentMask = Hex(val); break;
                     }
                 }
                 catch { Dbg.Log(source + " line " + lineNo + ": bad value for '" + key + "'"); }
@@ -235,7 +239,7 @@ charging_mask = 02
         static bool Valid(Profile p, string source)
         {
             bool proto = p.Protocol == "push" || (p.Protocol == "request" && p.Requests.Count > 0);
-            bool ok = p.Id.Length > 0 && p.Vid != 0 && p.Pids.Count > 0 && proto && p.PercentByte >= 0 && p.MaxValue > 0;
+            bool ok = p.Id.Length > 0 && p.Vid != 0 && p.Pids.Count > 0 && proto && p.PercentByte >= 0 && p.MaxValue > p.MinValue;
             if (!ok) Dbg.Log(source + ": profile [" + p.Id + "] skipped (incomplete or unsupported protocol '" + p.Protocol + "')");
             if (p.Name.Length == 0) p.Name = p.Id;
             return ok;

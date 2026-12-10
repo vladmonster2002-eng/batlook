@@ -19,6 +19,29 @@ profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 48 02 | -,1    # full
 profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 48 00 | -,0
 profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 07 58 | none   # other opcode
 
+# --- SteelSeries headsets (devices.ini, from HeadsetControl's descriptions)
+profile:steelseries-arctis-7 | 06 18 4B 00 00 00 00 00 | 75,0
+profile:steelseries-arctis-1 | 06 12 00 3C 00 00 00 00 | 60,0
+profile:steelseries-arctis-1 | 06 12 01 00 00 00 00 00 | off
+profile:steelseries-arctis-9 | 00 00 00 00 9A 00 | 100,0
+profile:steelseries-arctis-9 | 00 00 00 00 7F 01 | 50,1      # raw 64..9A
+profile:steelseries-arctis-9 | 00 00 00 00 10 00 | none      # below the range
+profile:steelseries-arctis-7-plus | 00 B0 00 02 00 | 50,0     # level in steps 0..4
+profile:steelseries-arctis-7-plus | 00 B0 01 00 00 | off
+profile:steelseries-arctis-nova-5 | 00 B0 00 00 37 00 | 55,0
+profile:steelseries-arctis-nova-5 | 00 B0 00 00 37 01 | 55,1
+profile:steelseries-arctis-nova-5 | 00 B0 02 00 00 00 | off
+
+# --- SteelSeries mice (devices.ini, from rivalcfg's descriptions)
+profile:steelseries-aerox-prime-wireless | 00 D2 0F | 70,0      # code 15 -> (15-1)*5
+profile:steelseries-aerox-prime-wireless | 00 D2 8F | 70,1      # bit 7 = charging
+profile:steelseries-aerox-prime-wireless | 00 D2 15 | 100,0
+profile:steelseries-aerox-prime-wireless | 00 D2 00 | none      # code 0: not a reading
+profile:steelseries-aerox-prime-wireless | 00 D2 16 | none      # above 21
+profile:steelseries-aerox-prime-wired | 00 92 01 | 0,0
+profile:steelseries-rival-3-wireless | 00 41 00 00 | 65,0
+profile:steelseries-rival-3-wireless | 00 41 00 01 | 65,1
+
 # --- 1D57 dongles (Xenta driver): Inphic, Attack Shark X3 Max / R1 / X6
 xenta | 03 95 40 01 4B | 75,0   # Inphic In9 Pro 75%
 xenta | 03 90 40 01 50 | 80,0
@@ -84,6 +107,9 @@ logitech:1001 | 11 01 05 0A 0F 0B 00 | 58,0       # 3851 mV
 logitech:1001 | 11 01 05 0A 0F 0B 80 | 58,1       # on the charger
 logitech:1001 | 11 01 05 0A 07 D0 00 | none       # 2000 mV: not a battery
 logitech:1001 | 11 01 05 0A 4E 20 00 | none       # 20000 mV
+logitech:1f20 | 11 FF 08 0A 0F 0B 01 | 58,0       # headset ADC measurement: 3851 mV, on
+logitech:1f20 | 11 FF 08 0A 0F 0B 03 | 58,1       # charging
+logitech:1f20 | 11 FF 08 0A 0F 0B 00 | none       # headset off
 logitech:1004 | 11 01 05 | none
 
 # --- Razer: 91-byte feature answer, class 07 command 80 (level 0..255)

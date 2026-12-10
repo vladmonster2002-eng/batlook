@@ -38,9 +38,10 @@ SOFTWARE.
 
 ## Protocol facts only (no code used)
 
-- Solaar (GPL-2.0) — Logitech HID++ features, battery notifications, voltage curve
+- Solaar (GPL-2.0) — Logitech HID++ features (incl. 0x1F20 ADC measurement of headsets), battery notifications, voltage curve
 - OpenRazer (GPL-2.0) — Razer report layout, models with a battery
-- HeadsetControl (GPL-3.0), cloud3s-web-control — headset requests
+- HeadsetControl (GPL-3.0), cloud3s-web-control — headset requests (HyperX, SteelSeries Arctis), Logitech headset HID++ interface
+- rivalcfg (WTFPL) — SteelSeries Aerox / Prime / Rival wireless battery queries
 - attack-shark-x11-driver — Attack Shark X11 event format
 - Linux kernel `hid-kysona`, `hid-pulsar` — CompX commands
 - LGS Tray Battery (GPL-3.0) — polling advice (poll rarely, retry when asleep)

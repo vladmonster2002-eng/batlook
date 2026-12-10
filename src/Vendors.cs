@@ -89,7 +89,9 @@ namespace BatLook
     // Long reports (ID 0x11, 20 bytes) on the vendor collection (usage page FF00, usage 0002):
     //   [11] [device index] [feature index] [function << 4 | software id] [16 bytes of parameters]
     // Feature 0x0000 (root) function 0 maps a feature ID to its index on this device.
-    // Battery: 0x1004 unified battery, 0x1000 battery status, 0x1001 battery voltage. Name: 0x0005.
+    // Battery: 0x1004 unified battery, 0x1000 battery status, 0x1001 battery voltage,
+    // 0x1F20 ADC measurement (headsets: G733, G535, G PRO X...). Name: 0x0005.
+    // Headsets carry HID++ on usage page FF43 / usage 0202 instead of FF00 / 0002.
     // ---------------------------------------------------------------------------------------------
     static class Logitech
     {
@@ -186,7 +188,7 @@ namespace BatLook
             public Link L;
             public byte Index;
             public string Id, Name, Type;
-            public int BatFeature;      // 0x1004 / 0x1000 / 0x1001
+            public int BatFeature;      // 0x1004 / 0x1000 / 0x1001 / 0x1F20
             public byte BatIndex;
             public int Fails;
             public DateTime NextPoll;
@@ -236,6 +238,8 @@ namespace BatLook
             {
                 case 0: case 2: return "keyboard";
                 case 3: case 4: case 5: return "mouse";
+                case 8: return "headset";
+                case 11: case 12: return "gamepad";
                 default: return "other";
             }
         }
@@ -253,7 +257,7 @@ namespace BatLook
         static bool Parse(Dev d, byte[] r, out int pct, out bool charging)
         {
             if (!ParseFeature(d.BatFeature, r, out pct, out charging)) return false;
-            if (d.BatFeature == 0x1001 && charging)
+            if ((d.BatFeature == 0x1001 || d.BatFeature == 0x1F20) && charging)
             {
                 // on the charger the voltage is inflated: keep the level from before the cable (as Solaar and HaloBattery do)
                 var s = Devices.Find(d.Id);
@@ -283,6 +287,15 @@ namespace BatLook
                 charging = st >= 1 && st <= 4;
                 if (st == 3) pct = 100;
                 if (pct == 0 && !charging) return false;
+            }
+            else if (feature == 0x1F20)
+            {
+                // ADC measurement: voltage in mV (big endian) + flags (bit 0 = battery present / headset on, bit 1 = charging)
+                int mv = (r[4] << 8) | r[5];
+                if ((r[6] & 0x01) == 0) return false;          // headset off: no reading
+                if (mv < 3000 || mv > 4500) return false;
+                pct = FromVoltage(mv);
+                charging = (r[6] & 0x02) != 0;
             }
             else
             {
@@ -328,13 +341,14 @@ namespace BatLook
         {
             // root ping (function 1): HID++ 2.0 devices answer, empty receiver slots don't
             if (l.Call(index, 0x00, 1, new byte[] { 0, 0, 0x5A }, 500) == null) return null;
-            foreach (int f in new[] { 0x1004, 0x1000, 0x1001 })
+            foreach (int f in new[] { 0x1004, 0x1000, 0x1001, 0x1F20 })
             {
                 byte fi = FeatureIndex(l, index, f);
                 if (fi == 0) continue;
                 var d = new Dev { L = l, Index = index, BatFeature = f, BatIndex = fi };
                 d.Name = ReadName(l, index) ?? ("Logitech #" + index);
                 d.Type = ReadType(l, index);
+                if (d.Type == "other" && f == 0x1F20) d.Type = "headset";   // ADC measurement is the headsets' battery feature
                 d.Id = "logi-" + Vendors.Slug(d.Name);
                 return d;
             }
@@ -389,7 +403,8 @@ namespace BatLook
             foreach (var key in new List<string>(links.Keys)) if (!links[key].Alive) links.Remove(key);
             foreach (var h in Hid.Enumerate())
             {
-                if (h.Vid != Vid || h.UsagePage != 0xFF00 || h.Usage != 0x0002 || h.InLen != 20) continue;
+                bool hidpp = (h.UsagePage == 0xFF00 && h.Usage == 0x0002) || (h.UsagePage == 0xFF43 && h.Usage == 0x0202);
+                if (h.Vid != Vid || !hidpp || h.InLen != 20) continue;
                 Link l;
                 if (!links.TryGetValue(h.Path, out l))
                 {

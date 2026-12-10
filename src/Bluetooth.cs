@@ -85,6 +85,10 @@ namespace BatLook
                 }
                 finally { Native.SetupDiDestroyDeviceInfoList(set); }
             }
+            // no battery property from Windows: read the standard BLE Battery Service ourselves (connected devices only)
+            foreach (var f in byKey.Values)
+                if (f.Percent < 0 && f.Address.Length == 12 && f.HasConnectedFlag && f.Connected && f.Name.Length > 0)
+                    f.Percent = BleBattery.Read(f.Address);
             var result = new List<Found>();
             foreach (var f in byKey.Values) if (f.Percent >= 0 && f.Name.Length > 0) result.Add(f);
             return result;

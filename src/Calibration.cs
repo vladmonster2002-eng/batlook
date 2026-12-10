@@ -82,7 +82,7 @@ namespace BatLook
         {
             d.P.CalibratedMax = 0;
             Settings.Set("dev." + d.P.Id + ".raw_full", "");
-            if (d.Raw >= 0) d.Percent = Math.Min(100, (int)Math.Round(d.Raw * 100.0 / d.P.MaxValue));
+            if (d.Raw >= 0) d.Percent = Math.Max(0, Math.Min(100, (int)Math.Round((d.Raw - d.P.MinValue) * 100.0 / (d.P.MaxValue - d.P.MinValue))));
             Dbg.Log(d.P.Id + ": calibration reset");
         }
     }

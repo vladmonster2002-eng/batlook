@@ -23,6 +23,7 @@ src/Health.cs
 src/Estimate.cs
 src/SelfTest.cs
 src/VendorApps.cs
+src/BleBattery.cs
 src/Telemetry.cs
 src/Widget.cs
 src/Wizard.cs
