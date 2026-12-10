@@ -642,6 +642,9 @@ namespace BatLook
                 };
                 st.Controls.Add(new SettingRow(L.T("Удалённые устройства: ") + removed.Count, L.T("Устройства, которые вы удалили из BatLook"), back, w));
             }
+            st.Controls.Add(new SettingRow(L.T("Оценивать «застрявший» заряд"),
+                L.T("Если устройство долго сообщает 100% без зарядки, показывать расчётный заряд (≈) по времени работы"),
+                BoolToggle("estimate_stuck", true, () => { if (!Estimate.Enabled) foreach (var x in new List<DeviceState>(Devices.All)) Estimate.Reset(x); Devices.Notify(); }), w));
             var share = new NeonToggle(Telemetry.Enabled);
             share.Changed += (s, e) => Telemetry.SetEnabled(((NeonToggle)s).On);
             st.Controls.Add(new SettingRow(L.T("Помогать улучшать поддержку устройств"),

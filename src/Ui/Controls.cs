@@ -349,7 +349,7 @@ namespace BatLook
             using (var b = new SolidBrush(hoverMore ? Theme.Accent : Theme.Sub)) g.DrawString("", Theme.Icons(11f), b, moreRect, sfC);
 
             // big percentage
-            string big = live ? d.Percent + "%" : "—";
+            string big = live ? (d.Estimated ? "≈" : "") + d.Percent + "%" : "—";
             var bigFont = Theme.F(26f, true);
             var bigPos = new PointF(card.X + 14 * s, badge.Bottom + 6 * s);
             if (live)
@@ -389,6 +389,7 @@ namespace BatLook
             else if (d.Charging) { st = L.T("Заряжается · ") + d.LastUpdate.ToString("HH:mm"); dot = Theme.Green; }
             else { st = L.T("Подключено · обновлено ") + d.LastUpdate.ToString("HH:mm"); dot = Theme.Accent; }
             if (d.P.CalibratedMax > 0) st += L.T(" · калибр.");
+            if (d.Estimated && d.Connected) { st = L.T("Оценка: устройство «застряло» на 100%"); dot = Theme.Amber; }
             float sy = card.Bottom - 28 * s;
             using (var b = new SolidBrush(dot)) g.FillEllipse(b, card.X + 17 * s, sy + 5 * s, 7 * s, 7 * s);
             using (var b = new SolidBrush(Theme.Sub)) g.DrawString(st, Theme.F(8.5f, false), b, new RectangleF(card.X + 30 * s, sy, card.Width - 40 * s, 18 * s), sfL);

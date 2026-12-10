@@ -44,6 +44,7 @@ namespace BatLook
         public readonly List<string> RawLog = new List<string>();
         public readonly List<string> Issues = new List<string>();
         public string RawLast = "", RawLine = "";
+        public bool Estimated;   // the device is stuck at 100%: Percent is BatLook's estimate (shown with "≈")
         public int RawRepeat;
 
         // shown on the widget only once we have ever heard from it
@@ -390,7 +391,7 @@ namespace BatLook
             if (kind == 1)
             {
                 if (p.ChargingByte >= 0 && p.ChargingMatch == null) SetCharging(d, chg, chgRaw);
-                if (AcceptPercent(d, pct)) { d.Percent = LimitChargeRise(d, pct); d.Raw = raw; d.LastUpdate = DateTime.Now; }
+                if (AcceptPercent(d, pct)) { d.Percent = Estimate.Adjust(d, LimitChargeRise(d, pct)); d.Raw = raw; d.LastUpdate = DateTime.Now; }
                 d.Connected = true;
                 Calibration.Observe(d);
                 Fire();

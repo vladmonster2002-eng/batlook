@@ -36,7 +36,7 @@ namespace BatLook
                 case RiseWithoutCharging: return L.T("Заряд растёт, но BatLook не видит зарядку");
                 case FallsWhileCharging: return L.T("Заряд падает, хотя устройство вроде бы заряжается");
                 case Jumpy: return L.T("Процент скачет на десятки процентов");
-                case Stuck: return L.T("Процент не меняется больше двух суток");
+                case Stuck: return L.T("Устройство долго сообщает один и тот же процент — похоже, его датчик заряда «застрял»");
                 default: return issue;
             }
         }
@@ -59,6 +59,12 @@ namespace BatLook
             }
         }
 
+        // forget the recent readings (e.g. when an estimate is replaced by real values again)
+        public static void Clear(string id)
+        {
+            lock (tracks) tracks.Remove(id);
+        }
+
         public static void Dismiss(DeviceState d)
         {
             string ign = Settings.Get("dev." + d.P.Id + ".ignore_issues", "");
@@ -79,7 +85,7 @@ namespace BatLook
             foreach (var d in all)
             {
                 Track tr;
-                if (!tracks.TryGetValue(d.P.Id, out tr)) tracks[d.P.Id] = tr = new Track();
+                lock (tracks) if (!tracks.TryGetValue(d.P.Id, out tr)) tracks[d.P.Id] = tr = new Track();
                 if (!d.Connected || d.Percent < 0 || (now - d.LastUpdate).TotalMinutes > 10)
                 {
                     tr.Points.Clear(); tr.LastPct = -1; tr.Since = now; tr.LastChange = now;
@@ -110,7 +116,7 @@ namespace BatLook
                     }
                 }
                 if (jumps >= 3) found.Add(Jumpy);
-                if (d.P.Protocol != "bluetooth" && d.Percent < 100 && (now - tr.LastChange).TotalHours >= 48 && (now - tr.Since).TotalHours >= 48)
+                if (d.Estimated || (d.P.Protocol != "bluetooth" && !d.Charging && (now - tr.LastChange).TotalHours >= 48 && (now - tr.Since).TotalHours >= 48))
                     found.Add(Stuck);
 
                 string ign = "," + Settings.Get("dev." + d.P.Id + ".ignore_issues", "") + ",";

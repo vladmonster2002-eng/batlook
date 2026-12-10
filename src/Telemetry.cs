@@ -171,7 +171,7 @@ namespace BatLook
             j.Begin("state")
                 .Str("id", d.P.Id).Str("protocol", d.P.Protocol).Str("source", d.P.Source).Str("type", d.P.Type)
                 .Str("vid", d.P.Vid != 0 ? d.P.Vid.ToString("X4") : "").Strs("pids", pids)
-                .Num("percent", d.Percent).Num("raw", d.Raw).Bool("charging", d.Charging).Bool("connected", d.Connected)
+                .Num("percent", d.Percent).Num("raw", d.Raw).Bool("charging", d.Charging).Bool("connected", d.Connected).Bool("estimated", d.Estimated)
                 .Num("calibrated_max", d.P.CalibratedMax);
             lock (d.Issues) j.Strs("issues", new List<string>(d.Issues));
             j.End();

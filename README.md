@@ -97,6 +97,10 @@ BatLook listens to **all** matching channels of a device at once: the dongle and
 
 Many inexpensive devices (including the Attack Shark X11) compute the level from battery voltage: on the charger the voltage is higher, so the level jumps up (e.g. 76 → 93) and sags again after unplugging. While charging, BatLook shows the level rising no faster than `max_charge_rate` (1.5%/min by default) from the level before the charger was connected; after unplugging it waits 3 seconds and double-checks sudden jumps up.
 
+### Stuck at 100%
+
+Some mice (e.g. Attack Shark X11) keep reporting 100% for days after a full charge — even in their vendor app. When a device has reported 100% without charging for 8 hours of use, BatLook shows an estimate instead, marked "≈": 100% minus the device's usual drain rate (learned from its history) × hours of use. Real values replace the estimate as soon as the device reports anything else or starts charging. Settings → "Estimate a stuck level" turns it off.
+
 ### Calibration
 
 A full charge shows which raw value really means 100%: the device reports "full" (`full_values` in the profile), or the value rose during charging and then stayed flat for 30 minutes.

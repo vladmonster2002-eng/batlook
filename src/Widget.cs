@@ -363,7 +363,7 @@ namespace BatLook
             {
                 string t = d.P.Name + "   ";
                 if (!d.Connected || d.Percent < 0) t += "—";
-                else t += d.Percent + "%" + (d.Charging ? "  ·  " + L.T("заряжается") : "");
+                else t += (d.Estimated ? "≈" : "") + d.Percent + "%" + (d.Charging ? "  ·  " + L.T("заряжается") : "");
                 deviceItems.Add(new ToolStripMenuItem(t) { Enabled = false });
             }
             deviceItems.Add(new ToolStripSeparator());
@@ -553,7 +553,7 @@ namespace BatLook
         }
 
         // a device that is not connected right now shows a dash, not its last known value
-        static string Label(DeviceState d) { return (!d.Connected || d.Percent < 0) ? "--" : d.Percent + "%"; }
+        static string Label(DeviceState d) { return (!d.Connected || d.Percent < 0) ? "--" : (d.Estimated ? "≈" : "") + d.Percent + "%"; }
         static bool Live(DeviceState d) { return d.Connected && d.Percent >= 0; }
 
         Font MakeFont() { return new Font("Segoe UI Semibold", 14f * scale, FontStyle.Regular, GraphicsUnit.Pixel); }
