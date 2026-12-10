@@ -252,9 +252,21 @@ namespace BatLook
         // the reply to a battery request and the device's own battery notification have the same layout
         static bool Parse(Dev d, byte[] r, out int pct, out bool charging)
         {
+            if (!ParseFeature(d.BatFeature, r, out pct, out charging)) return false;
+            if (d.BatFeature == 0x1001 && charging)
+            {
+                // on the charger the voltage is inflated: keep the level from before the cable (as Solaar and HaloBattery do)
+                var s = Devices.Find(d.Id);
+                if (s != null && s.Percent >= 0) pct = s.Charging && s.ChargeBasePct >= 0 ? s.ChargeBasePct : s.Percent;
+            }
+            return true;
+        }
+
+        public static bool ParseFeature(int feature, byte[] r, out int pct, out bool charging)
+        {
             pct = -1; charging = false;
-            if (r.Length < 7) return false;
-            if (d.BatFeature == 0x1004)
+            if (r == null || r.Length < 7) return false;
+            if (feature == 0x1004)
             {
                 // state of charge %, level flags (1 critical, 2 low, 4 good, 8 full), charging status
                 pct = r[4];
@@ -263,7 +275,7 @@ namespace BatLook
                 charging = st >= 1 && st <= 3;
                 if (st == 3) pct = 100;
             }
-            else if (d.BatFeature == 0x1000)
+            else if (feature == 0x1000)
             {
                 // discharge level %, next level, status (0 discharging, 1 recharging, 2 almost full, 3 full, 4 slow recharge)
                 pct = r[4];
@@ -279,12 +291,6 @@ namespace BatLook
                 if (mv < 3000 || mv > 4500) return false;   // not a battery reading (device off / bad frame)
                 pct = FromVoltage(mv);
                 charging = (r[6] & 0x80) != 0;
-                if (charging)
-                {
-                    // on the charger the voltage is inflated: keep the level from before the cable (as Solaar and HaloBattery do)
-                    var s = Devices.Find(d.Id);
-                    if (s != null && s.Percent >= 0) pct = s.Charging && s.ChargeBasePct >= 0 ? s.ChargeBasePct : s.Percent;
-                }
             }
             return pct >= 0 && pct <= 100;
         }
@@ -550,13 +556,23 @@ namespace BatLook
                 Thread.Sleep(60 + attempt * 40);
                 var resp = new byte[91];
                 if (!Native.HidD_GetFeature(h, resp, resp.Length)) return -1;
-                byte status = resp[1];
-                if (status == 0x01) continue;                                 // busy: ask again
-                if (status != 0x02 || resp[7] != cls || resp[8] != cmd) return -1;   // failed / timeout / not supported
-                return resp[10];
+                int v = ParseResponse(resp, cls, cmd);
+                if (v == -2) continue;   // busy: ask again
+                return v;
             }
             return -1;
         }
+
+        // args[1] of a 91-byte answer (with report id 0 in front); -2 = busy, -1 = failed / not this command
+        public static int ParseResponse(byte[] resp, byte cls, byte cmd)
+        {
+            if (resp == null || resp.Length < 11) return -1;
+            if (resp[1] == 0x01) return -2;
+            if (resp[1] != 0x02 || resp[7] != cls || resp[8] != cmd) return -1;
+            return resp[10];
+        }
+
+        public static int Percent(int level255) { return (int)Math.Round(level255 * 100.0 / 255); }
 
         static bool Read(string path, ushort pid, out int pct, out bool charging)
         {
@@ -575,7 +591,7 @@ namespace BatLook
                     int lvl = Query(h, tx, 0x07, 0x80);
                     if (lvl < 0) continue;
                     txFor[pid] = tx;
-                    pct = (int)Math.Round(lvl * 100.0 / 255);
+                    pct = Percent(lvl);
                     charging = Query(h, tx, 0x07, 0x84) == 1;
                     return true;
                 }
@@ -675,12 +691,12 @@ namespace BatLook
         public static bool Parse(byte[] buf, int n, out int model, out int level, out bool charging)
         {
             model = -1; level = -1; charging = false;
-            if (n < 5 || buf[0] != 0x03 || (buf[2] != 0x40 && buf[2] != 0x41)) return false;
+            if (n < 5 || buf[0] != 0x03 || buf[2] != 0x40) return false;
             model = buf[1];
             int st = buf[3], v = buf[4];
             if (st < 1 || st > 3) return false;
-            if (model == 0x10) { if (v > 10) return false; v *= 10; }        // R1 / X6: tens
-            else if (v > 100) return false;
+            if (model == 0x10) { if (st == 1 && (v < 1 || v > 10)) return false; v *= 10; }   // R1 / X6: tens
+            else if (st == 1 && (v < 1 || v > 100)) return false;   // 0 or above 100 on a battery frame: refused
             if (st == 1) level = v;
             else if (st == 2 && model != 0x4E) { charging = true; level = 100; }
             else { charging = true; level = -1; }   // charging: the level from before the cable stays (as in the vendor apps)
@@ -812,6 +828,19 @@ namespace BatLook
         static readonly Dictionary<string, Link> links = new Dictionary<string, Link>();
         static readonly Dictionary<string, DateTime> ignore = new Dictionary<string, DateTime>();
 
+        // answer to the power query: 08 04 .. [6] level [7] cable/charging .. [16] checksum
+        public static bool ParsePower(byte[] r, out int level, out bool charging)
+        {
+            level = -1; charging = false;
+            if (r == null || r.Length < 17 || r[0] != 0x08 || r[1] != 0x04) return false;
+            int sum = 0;
+            for (int i = 0; i < 16; i++) sum += r[i];
+            if ((byte)((0x55 - sum) & 0xFF) != r[16]) return false;
+            if (r[6] > 100) return false;
+            level = r[6]; charging = r[7] != 0;
+            return true;
+        }
+
         // dongles often call themselves just "2.4G receiver": then a neutral name (the user can rename it)
         static bool Generic(HidInfo h)
         {
@@ -874,7 +903,8 @@ namespace BatLook
                         if (done.Contains(id)) continue;
                         // only the power query (04), as in the hardware-confirmed implementations
                         var pw = l.Call(0x04, 800);
-                        if (pw == null || pw[6] > 100)
+                        int lvl; bool pchg;
+                        if (pw == null || !ParsePower(pw, out lvl, out pchg))
                         {
                             Vendors.Lost(id);
                             if (pw == null && Devices.Find(id) == null) { links.Remove(l.H.Path); ignore[l.H.Path] = DateTime.Now.AddMinutes(10); }   // never answered: not this protocol
@@ -882,7 +912,7 @@ namespace BatLook
                         }
                         done.Add(id);
                         if (Devices.Find(id) == null) Dbg.Log("compx: " + name + " " + l.H.Vid.ToString("X4") + ":" + l.H.Pid.ToString("X4") + " " + pw[6] + "%");
-                        Vendors.Report(id, name, "mouse", "compx", pw[6], pw[7] != 0);
+                        Vendors.Report(id, name, "mouse", "compx", lvl, pchg);
                     }
                 }
                 catch (Exception ex) { Dbg.Log("compx: " + ex.Message); }
@@ -927,14 +957,23 @@ namespace BatLook
                     Thread.Sleep(50);
                     var r = new byte[65];
                     if (!Native.HidD_GetFeature(h, r, r.Length)) return -1;
-                    if (r[4] != 2 || r[6] != 0x83) continue;
-                    if (r[1] == 0xA0) return 1;
-                    if (r[1] != 0xA1 && r[1] != 0xA2) continue;
-                    int a = r[7], b = r[8];
-                    if ((a == 0 || a == 1) && b <= 100) { level = b; charging = a == 1; return 0; }
-                    if ((b == 0 || b == 1) && a <= 100) { level = a; charging = b == 1; return 0; }
+                    int st = ParseReply(r, out level, out charging);
+                    if (st >= 0) return st;
                 }
             }
+            return -1;
+        }
+
+        // 0 = level and charging read, 1 = mouse asleep, -1 = not a valid battery reply
+        public static int ParseReply(byte[] r, out int level, out bool charging)
+        {
+            level = -1; charging = false;
+            if (r == null || r.Length < 9 || r[4] != 2 || r[6] != 0x83) return -1;
+            if (r[1] == 0xA0) return 1;
+            if (r[1] != 0xA1 && r[1] != 0xA2) return -1;
+            int a = r[7], b = r[8];
+            if ((a == 0 || a == 1) && b <= 100) { level = b; charging = a == 1; return 0; }
+            if ((b == 0 || b == 1) && a <= 100) { level = a; charging = b == 1; return 0; }
             return -1;
         }
 
@@ -1024,8 +1063,7 @@ namespace BatLook
                         {
                             int n;
                             if (!Native.ReadFile(h, buf, buf.Length, out n, IntPtr.Zero)) break;
-                            for (int off = 0; off <= 1; off++)
-                                if (n >= off + 4 && buf[off] == 0x20 && buf[off + 1] == 0x01 && buf[off + 2] == 0x00 && buf[off + 3] <= 100) { level = buf[off + 3]; break; }
+                            level = ParseReply(buf, n);
                         }
                     }
                     catch { }
@@ -1037,6 +1075,15 @@ namespace BatLook
                 done.WaitOne(500);
                 return level;
             }
+        }
+
+        // the level from an answer (with or without the report id in front), or -1
+        public static int ParseReply(byte[] buf, int n)
+        {
+            for (int off = 0; off <= 1; off++)
+                if (n >= off + 4 && buf[off] == 0x20 && buf[off + 1] == 0x01 && buf[off + 2] == 0x00 && buf[off + 3] <= 100)
+                    return buf[off + 3];
+            return -1;
         }
 
         public static void Loop()

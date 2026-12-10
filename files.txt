@@ -21,6 +21,7 @@ src/Updater.cs
 src/Vendors.cs
 src/Health.cs
 src/Estimate.cs
+src/SelfTest.cs
 src/Telemetry.cs
 src/Widget.cs
 src/Wizard.cs

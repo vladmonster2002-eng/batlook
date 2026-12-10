@@ -23,6 +23,13 @@ jobs:
           set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
           "%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /win32manifest:BatLook.manifest /win32icon:BatLook.ico /out:BatLook.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /recurse:src\*.cs
 
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process .\BatLook.exe -ArgumentList '--selftest','tests\cases.txt','selftest_log.txt' -Wait -PassThru
+          Get-Content selftest_log.txt
+          if ($p.ExitCode -ne 0) { Write-Error "self-test failed: $($p.ExitCode) case(s)"; exit 1 }
+
       - name: Package
         shell: pwsh
         run: |

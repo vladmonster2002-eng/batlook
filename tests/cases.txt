@@ -1,0 +1,100 @@
+# BatLook self-test cases: target | bytes | expected   (format explained in src/SelfTest.cs)
+# Frames marked 'capture' are real messages from users' devices; others are from public protocol docs and
+# HaloBattery's MIT-licensed tests (github.com/HeyOkay/HaloBattery), see THIRD_PARTY_NOTICES.md.
+
+# --- Attack Shark X11 profile (devices.ini), 1D57:FA60
+profile:attack-shark-x11 | 03 55 40 01 64 | 100,0      # capture: Vlad's X11
+profile:attack-shark-x11 | 03 55 40 01 1F | 31,0       # capture: HaloBattery #163
+profile:attack-shark-x11 | 03 55 40 03 00 | -,1        # on the cable: level 0 means unknown, not empty
+profile:attack-shark-x11 | 03 55 40 02 00 | -,1        # full on the cable
+profile:attack-shark-x11 | 03 55 40 01 65 | none       # 101: garbage
+profile:attack-shark-x11 | 03 4E 40 01 1E | none       # another model's frame
+profile:attack-shark-x11 | 03 55 50 00 04 | none       # config ack, not a level
+
+# --- HyperX Cloud III S Wireless profile, 03F0:06BE
+profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 06 58 | 88,0   # capture: BatLook's own
+profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 06 FF | off    # headset off, dongle in
+profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 48 01 | -,1
+profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 48 02 | -,1    # full
+profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 48 00 | -,0
+profile:hyperx-cloud-3s-wireless | 0C 02 03 01 00 07 58 | none   # other opcode
+
+# --- 1D57 dongles (Xenta driver): Inphic, Attack Shark X3 Max / R1 / X6
+xenta | 03 95 40 01 4B | 75,0   # Inphic In9 Pro 75%
+xenta | 03 90 40 01 50 | 80,0
+xenta | 03 93 40 03 00 | -,1   # charging
+xenta | 03 99 40 02 00 | 100,1   # full on the cable
+xenta | 03 4E 40 01 1E | 30,0   # X3 Max 30%
+xenta | 03 4E 40 03 1E | -,1   # X3 Max charging
+xenta | 03 4E 40 02 43 | -,1   # X3 Max on the cable: byte 4 is not a level
+xenta | 03 55 40 02 00 | 100,1
+xenta | 03 10 40 01 09 | 90,0   # R1: tens
+xenta | 03 10 40 01 0A | 100,0   # X6 idle
+xenta | 03 10 50 00 04 | none   # R1 config ack
+xenta | 03 10 10 02 00 | none   # R1 DPI button
+xenta | 03 10 40 01 00 | none   # zero level refused
+xenta | 03 10 40 01 0B | none   # R1 above 10
+xenta | 03 95 40 01 65 | none   # 101
+xenta | 03 95 41 01 4B | none   # other command
+xenta | 02 95 40 01 4B | none   # other report id
+xenta | 03 95 40 04 4B | none   # unknown state
+
+# --- CompX dongles (3554/373B): power query answer, checksum 0x55 - sum
+compx | 08 04 00 00 00 00 4B 00 00 00 00 00 00 00 00 00 FE | 75,0
+compx | 08 04 00 00 00 00 28 01 00 00 00 00 00 00 00 00 20 | 40,1
+compx | 08 04 00 00 00 00 64 00 00 00 00 00 00 00 00 00 E5 | 100,0
+compx | 08 04 00 00 00 00 4B 00 00 00 00 00 00 00 00 00 FF | none   # bad checksum
+compx | 08 04 00 00 00 00 65 00 00 00 00 00 00 00 00 00 E4 | none   # 101
+compx | 08 05 00 00 00 00 4B | none   # other command / short
+
+# --- DriverCore (373E): Attack Shark R5 Ultra, Arbiter
+drivercore | 00 A1 00 02 02 00 83 00 5B | 91,0     # capture: HaloBattery #372 (charge byte first)
+drivercore | 00 A1 00 02 02 00 83 00 00 | 0,0
+drivercore | 00 A1 00 02 02 00 83 01 00 | 0,1
+drivercore | 00 A1 00 02 02 00 83 01 01 | 1,1
+drivercore | 00 A1 00 02 02 00 83 00 64 | 100,0
+drivercore | 00 A1 00 02 02 00 83 01 64 | 100,1
+drivercore | 00 A1 00 02 02 00 83 64 00 | 100,0
+drivercore | 00 A1 00 02 02 00 83 64 01 | 100,1
+drivercore | 00 A2 00 02 02 00 83 3C 00 | 60,0
+drivercore | 00 A0 00 02 02 00 83 00 00 | asleep
+drivercore | 00 A1 00 02 02 00 83 00 FF | none     # garbage level
+drivercore | 00 A1 00 02 02 00 84 00 5B | none     # other command
+drivercore | 99 | none
+
+# --- Attack Shark X66 (0C45:FEFE)
+x66 | 20 01 00 40 | 64,0
+x66 | 00 20 01 00 40 | 64,0   # with the report id in front
+x66 | 20 01 00 64 | 100,0
+x66 | 20 01 00 65 | none
+x66 | 20 01 00 | none
+x66 | 21 01 00 40 | none
+
+# --- Logitech HID++ 2.0 battery features (reply bytes: report, device, feature index, function, params...)
+logitech:1004 | 11 01 05 1A 4B 04 00 | 75,0
+logitech:1004 | 11 01 05 1A 4B 04 01 | 75,1
+logitech:1004 | 11 01 05 1A 5F 08 03 | 100,1      # full
+logitech:1004 | 11 01 05 1A 00 08 00 | 90,0       # level flags only
+logitech:1004 | 11 01 05 1A 00 02 00 | 20,0
+logitech:1000 | 11 01 05 0A 32 1E 00 | 50,0
+logitech:1000 | 11 01 05 0A 32 1E 01 | 50,1
+logitech:1000 | 11 01 05 0A 00 00 00 | none       # 0 and not charging: no reading
+logitech:1001 | 11 01 05 0A 10 68 00 | 100,0      # 4200 mV
+logitech:1001 | 11 01 05 0A 0F 0B 00 | 58,0       # 3851 mV
+logitech:1001 | 11 01 05 0A 0F 0B 80 | 58,1       # on the charger
+logitech:1001 | 11 01 05 0A 07 D0 00 | none       # 2000 mV: not a battery
+logitech:1001 | 11 01 05 0A 4E 20 00 | none       # 20000 mV
+logitech:1004 | 11 01 05 | none
+
+# --- Razer: 91-byte feature answer, class 07 command 80 (level 0..255)
+razer:07:80 | 00 02 00 00 00 00 00 07 80 00 FF | 100
+razer:07:80 | 00 02 00 00 00 00 00 07 80 00 80 | 50
+razer:07:80 | 00 01 00 00 00 00 00 07 80 00 80 | busy
+razer:07:80 | 00 03 00 00 00 00 00 07 80 00 80 | none   # failed
+razer:07:80 | 00 02 00 00 00 00 00 07 84 00 01 | none   # answer to another command
+
+# --- drain rate (History.UseRate), points minute:percent:charging, result %/hour
+userate | 0:100:0 10:99:0 20:98:0 30:97:0 40:96:0 50:95:0 60:94:0 70:93:0 80:92:0 90:91:0 100:90:0 110:89:0 120:88:0 | 5.9..6.1     # 1% every 10 min
+userate | 0:100:0 10:99:0 20:98:0 320:97:0 330:96:0 340:95:0 350:94:0 | 5.5..7.5     # a 5-hour pause (PC asleep) does not count as use
+userate | 0:60:0 10:59:0 20:58:0 30:58:1 40:100:0 50:99:0 60:98:0 70:97:0 80:96:0 90:95:0 100:94:0 110:93:0 120:92:0 130:91:0 140:90:0 150:89:0 160:88:0 | 5.9..6.1     # only the part after the last charge counts
+userate | 0:100:0 10:100:0 20:99:0 | none         # too little data

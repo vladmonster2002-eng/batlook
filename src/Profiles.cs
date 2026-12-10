@@ -169,7 +169,7 @@ charging_mask = 02
             File.WriteAllLines(UserFile, outL.ToArray());
         }
 
-        static List<Profile> Parse(string text, string source)
+        public static List<Profile> Parse(string text, string source)
         {
             var result = new List<Profile>();
             Profile cur = null;

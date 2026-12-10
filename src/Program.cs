@@ -47,6 +47,13 @@ namespace BatLook
         [STAThread]
         static void Main(string[] args)
         {
+            int st = Array.IndexOf(args, "--selftest");
+            if (st >= 0)
+            {
+                // runs recorded device messages through the parsers, no window, no single-instance lock
+                Environment.Exit(SelfTest.Run(args.Length > st + 1 ? args[st + 1] : null, args.Length > st + 2 ? args[st + 2] : null));
+                return;
+            }
             bool afterUpdate = Array.IndexOf(args, "--updated") >= 0;
             using (var m = new Mutex(false, "BatLook_single_instance"))
             {

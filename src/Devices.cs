@@ -700,6 +700,9 @@ namespace BatLook
                 {
                     chgRaw = buf[p.ChargingByte];
                     charging = IsCharging(p, buf[p.ChargingByte]);
+                    // many mice send level 0 while on the cable (Attack Shark X11 and other 1D57 dongles):
+                    // that is "charging, level unknown", not an empty battery
+                    if (charging && raw == 0) { pct = -1; return 2; }
                 }
                 return 1;
             }
