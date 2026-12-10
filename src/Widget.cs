@@ -122,6 +122,7 @@ namespace BatLook
 
             // what the main window can ask the widget to do
             AppActions.OpenWizard = OpenWizard;
+            AppActions.SetupAgain = SetupAgain;
             AppActions.OpenInspector = OpenInspector;
             AppActions.StartUpdate = StartUpdate;
             AppActions.Uninstall = Uninstall;
@@ -283,6 +284,18 @@ namespace BatLook
         {
             if (inspectorForm == null || inspectorForm.IsDisposed) { inspectorForm = new InspectorForm(); inspectorForm.Show(); }
             else { if (inspectorForm.WindowState == FormWindowState.Minimized) inspectorForm.WindowState = FormWindowState.Normal; inspectorForm.Activate(); }
+        }
+
+        void SetupAgain(DeviceState d)
+        {
+            if (wizard != null && !wizard.IsDisposed)
+            {
+                // one wizard at a time: finish or close the open one first
+                if (wizard.WindowState == FormWindowState.Minimized) wizard.WindowState = FormWindowState.Normal;
+                wizard.Activate();
+                return;
+            }
+            wizard = new WizardForm(d); wizard.Show();
         }
 
         void OpenWizard()

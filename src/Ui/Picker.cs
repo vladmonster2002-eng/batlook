@@ -289,6 +289,30 @@ namespace BatLook
             return y;
         }
 
+        // pre-select the USB device with this VID and one of these PIDs (opens its section); false if it isn't plugged in
+        public bool SelectDevice(ushort vid, List<ushort> pids)
+        {
+            DevGroup want = null;
+            foreach (ushort pid in pids)
+            {
+                foreach (var list in new[] { con, sup, noise })
+                    foreach (var g in list) if (want == null && g.Vid == vid && g.Pid == pid) want = g;
+                if (want != null) break;
+            }
+            if (want == null) return false;
+            if (sup.Contains(want)) supHeader.Open = true;
+            else if (noise.Contains(want)) showNoise = true;
+            else conHeader.Open = true;
+            Selected = null;
+            Rebuild();
+            foreach (Control c in Controls)
+            {
+                var r = c as PickerRow;
+                if (r != null && r.G == want) { Select(r); ScrollControlIntoView(r); break; }
+            }
+            return Selected != null;
+        }
+
         void Select(PickerRow r)
         {
             if (Selected == r) return;

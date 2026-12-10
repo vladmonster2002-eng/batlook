@@ -410,6 +410,17 @@ namespace BatLook
         List<Profile> families = new List<Profile>();
         readonly Button probeBtn = new Button();
         bool probing, devLoaded;
+        DeviceState target;   // set up an already added device again from scratch (null = a new device)
+
+        // manual re-setup of a device BatLook already shows: same steps as the first time,
+        // the result replaces its current settings (and calibration) only when saved at the end
+        public WizardForm(DeviceState d) : this()
+        {
+            target = d;
+            Text = L.T("BatLook — настройка заново");
+            ShowStep();
+            SelectTarget();
+        }
 
         public WizardForm()
         {
@@ -494,6 +505,12 @@ namespace BatLook
                     title.Text = L.T("Какое устройство настроить?");
                     info.Text = L.T("Вставьте донгл и включите устройство, затем выберите его в разделе «Подключённые» — беспроводные устройства стоят сверху. Те, что BatLook уже показывает, отмечены зелёной галочкой в разделе «Встроенные». ") +
                                 L.T("BatLook только слушает устройство и ничего ему не отправляет.");
+                    if (target != null)
+                    {
+                        title.Text = L.T("Настроить «") + target.P.Name + L.T("» заново");
+                        info.Text = L.T("BatLook заново запишет сообщения устройства и найдёт в них заряд — как при первом подключении. Текущая настройка и калибровка заменятся, только если вы сохраните результат в конце. ") +
+                                    L.T("Проверьте, что выбрано нужное устройство, и нажмите «Далее».");
+                    }
                     if (!devLoaded) { devLoaded = true; LoadDevices(); }
                     body.Controls.Add(devList);
                     AddLabel(L.T("Название:"), 0, 306);
@@ -565,6 +582,20 @@ namespace BatLook
         void LoadDevices()
         {
             devList.Fill(DevGroup.Scan());
+            SelectTarget();
+        }
+
+        void SelectTarget()
+        {
+            if (target == null) return;
+            if (devList.SelectDevice(target.P.Vid, target.P.Pids))
+            {
+                nameBox.Text = target.P.Name;
+                int ti = Array.IndexOf(TypeIds, target.P.Type);
+                typeBox.SelectedIndex = ti >= 0 ? ti : TypeIds.Length - 1;
+                status.Text = "";
+            }
+            else status.Text = L.T("Устройство не найдено — вставьте донгл или кабель, включите устройство и нажмите «Обновить список».");
         }
 
         void GoNext()
@@ -781,7 +812,7 @@ namespace BatLook
 
             string name = nameBox.Text.Trim();
             if (name.Length == 0) name = sel.Title;
-            savedId = Slug(name);
+            savedId = target != null ? target.P.Id : Slug(name);
             var c = chosen;
             var sb = new StringBuilder();
             sb.AppendLine("[" + savedId + "]");
@@ -811,6 +842,7 @@ namespace BatLook
                 return false;
             }
             Dbg.Log("wizard saved profile:\r\n" + savedIni);
+            ForgetOldSetup();
             return true;
         }
 
@@ -819,7 +851,7 @@ namespace BatLook
         {
             string name = nameBox.Text.Trim();
             if (name.Length == 0) name = sel.Title;
-            savedId = Slug(name);
+            savedId = target != null ? target.P.Id : Slug(name);
             var sb = new StringBuilder();
             sb.AppendLine("[" + savedId + "]");
             sb.AppendLine("name = " + name);
@@ -841,7 +873,19 @@ namespace BatLook
                 return false;
             }
             Dbg.Log("wizard saved request profile:\r\n" + savedIni);
+            ForgetOldSetup();
             return true;
+        }
+
+        // the device was set up again: its old calibration, stuck-level estimate and hidden warnings no longer apply
+        void ForgetOldSetup()
+        {
+            if (target == null) return;
+            Calibration.Reset(target);
+            Estimate.Reset(target);
+            Settings.Set("dev." + target.P.Id + ".ignore_issues", "");
+            lock (target.Issues) target.Issues.Clear();
+            Dbg.Log("wizard: " + target.P.Id + " set up again from scratch");
         }
 
         void Share()

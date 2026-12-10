@@ -135,6 +135,15 @@ charging_mask = 02
             return r;
         }
 
+        // is there a profile with this id that comes with BatLook (built in or devices.ini)?
+        public static bool HasStandard(string id)
+        {
+            foreach (var p in Parse(Defaults, "built-in")) if (p.Id == id) return true;
+            try { if (File.Exists(BundledFile)) foreach (var p in Parse(File.ReadAllText(BundledFile), "devices.ini")) if (p.Id == id) return true; }
+            catch { }
+            return false;
+        }
+
         public static void DeleteUser(string id)
         {
             if (!File.Exists(UserFile)) return;

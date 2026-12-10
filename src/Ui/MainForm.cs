@@ -23,6 +23,7 @@ namespace BatLook
     static class AppActions
     {
         public static Action OpenWizard, OpenInspector, CheckUpdates, StartUpdate, ResetPosition, RedrawWidget, NotifySample, Uninstall;
+        public static Action<DeviceState> SetupAgain;
 
         public static void Run(Action a) { if (a != null) a(); }
     }
@@ -380,10 +381,35 @@ namespace BatLook
             };
             var calReset = new ToolStripMenuItem(L.T("Сбросить калибровку")) { Enabled = d.P.CalibratedMax > 0 };
             calReset.Click += (s, e) => { Calibration.Reset(d); t.Invalidate(); };
+            // set up from scratch, as the first time (only devices read through a profile: built-in drivers and Bluetooth need no setup)
+            bool profiled = (d.P.Protocol == "push" || d.P.Protocol == "request") && d.P.Vid != 0;
+            var again = new ToolStripMenuItem(L.T("Настроить заново…")) { Enabled = profiled };
+            again.Click += (s, e) =>
+            {
+                if (DarkDialog.Show(this, L.T("Настроить «") + d.P.Name + L.T("» с нуля, как при первом подключении?\n\n") +
+                                    L.T("Понадобится зарядный кабель: BatLook попросит подключить и отключить зарядку, а потом выключить и включить устройство. Текущая настройка и калибровка заменятся, только если вы сохраните результат в конце."),
+                                    L.T("Настроить заново"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                if (AppActions.SetupAgain != null) AppActions.SetupAgain(d);
+            };
+            var standard = new ToolStripMenuItem(L.T("Вернуть стандартную настройку"))
+            {
+                Visible = d.P.Source == "profiles.ini" && Profiles.HasStandard(d.P.Id)
+            };
+            standard.Click += (s, e) =>
+            {
+                if (DarkDialog.Show(this, L.T("Убрать вашу настройку «") + d.P.Name + L.T("» и вернуть ту, что идёт с BatLook?\n\nBatLook перезапустится."),
+                                    L.T("Настроить заново"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                try { Profiles.DeleteUser(d.P.Id); }
+                catch (Exception ex) { DarkDialog.Show(this, L.T("Не удалось сохранить профиль: ") + ex.Message, "BatLook"); return; }
+                Calibration.Reset(d);
+                Estimate.Reset(d);
+                Process.Start(Application.ExecutablePath, "--updated");
+                Application.Exit();
+            };
             var report = new ToolStripMenuItem(L.T("Процент правильный? Ответить…"));
             report.Click += (s, e) => ReportDevice(d);
             tileMenu.Items.AddRange(new ToolStripItem[] { rename, icon, show, new ToolStripSeparator(), hist, left, right, new ToolStripSeparator(), cal, calReset,
-                                                          new ToolStripSeparator(), report });
+                                                          again, standard, new ToolStripSeparator(), report });
             if (d.Issues.Count > 0)
             {
                 var issue = new ToolStripMenuItem(L.T("Что не так с устройством?…")) { Tag = "accent" };
